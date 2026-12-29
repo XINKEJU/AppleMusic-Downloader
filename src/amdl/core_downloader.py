@@ -302,6 +302,10 @@ def _ytdlp_options(
         "overwrites": True,
         "noprogress": True,
         "allow_unplayable_formats": True,
+        # We only drive HlsFD / HttpFD with a stream URL that Apple Music
+        # already resolved; extractors are never used. Skipping extractor
+        # discovery keeps the desktop bundle free of ~970 extractor modules.
+        "auto_init": False,
         # Match gamdl's proven fragment concurrency. Do NOT add
         # http_chunk_size: range-chunking on CENC HLS can cause
         # "Conflicting range" errors.

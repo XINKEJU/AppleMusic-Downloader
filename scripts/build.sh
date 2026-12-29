@@ -189,64 +189,25 @@ fi
 # ── Step 4: Run PyInstaller ────────────────────────────────────
 echo ">>> Running PyInstaller..."
 
-# PyInstaller --add-data / --add-binary separator is platform-dependent:
-#   Unix: ":"   Windows: ";"
-if [[ "$PLATFORM" == "windows" ]]; then
-  SEP=";"
-else
-  SEP=":"
-fi
+# The spec file is hand-maintained; platform switches are passed via env.
+export AMDL_PLATFORM="$PLATFORM"
+export AMDL_BINARY_FLAG="$BINARY_FLAG"
 
-PYI_ARGS=(
-  --name "$APP_NAME"
-  --add-data "src/frontend/out${SEP}frontend_out"
-  --add-data "icon.ico${SEP}."
-  --add-data "icon.png${SEP}."
-  --add-data "icon.icns${SEP}."
-  --collect-all gamdl
-  --collect-binaries gamdl
-  --collect-all yt_dlp
-  --collect-all pywebview
-  --hidden-import amdl.dependency_manager
-  --hidden-import gamdl._ammuxer
-  --hidden-import gamdl.api.apple_music
-  --hidden-import gamdl.downloader.amdecrypt
-  --hidden-import gamdl.downloader.song
-  --clean
-  --noconfirm
-)
-
-# Only add --add-binary if we successfully downloaded N_m3u8DL-RE
-if [[ -n "$BINARY_FLAG" ]]; then
-  PYI_ARGS+=(--add-binary "$BINARY_FLAG")
-fi
-
-# Platform-specific flags
 case "$PLATFORM" in
   macos)
-    PYI_ARGS+=(--windowed --onedir --codesign-identity "-")
-    # macOS code signing identity (optional, set via env)
-    if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
-      PYI_ARGS+=(--codesign-identity "$APPLE_SIGN_IDENTITY")
-    fi
-    # macOS notarization (optional)
-    if [[ -n "${APPLE_NOTARIZATION_TEAM:-}" ]]; then
-      PYI_ARGS+=(--osx-notarization-team-id "$APPLE_NOTARIZATION_TEAM")
-    fi
+    export AMDL_CODESIGN_IDENTITY="${APPLE_SIGN_IDENTITY:--}"
     ;;
   windows)
-    PYI_ARGS+=(--windowed --onefile)
-    if [[ -f "icon.ico" ]]; then
-      PYI_ARGS+=(--icon "icon.ico")
-    fi
+    export AMDL_ICON="$ROOT_DIR/icon.ico"
     ;;
   linux)
-    PYI_ARGS+=(--onefile)
-    if [[ -f "icon.png" ]]; then
-      PYI_ARGS+=(--icon "icon.png")
-    fi
+    export AMDL_ICON="$ROOT_DIR/icon.png"
     ;;
 esac
+
+if [[ -n "${APPLE_NOTARIZATION_TEAM:-}" ]]; then
+  echo ">>> Note: PyInstaller does not notarize; sign/notarize the .app afterwards with notarytool."
+fi
 
 # On Windows (Git Bash/MSYS), disable automatic POSIX→Windows path conversion
 # for arguments passed to native Windows programs (pyinstaller.exe).
@@ -268,7 +229,11 @@ if [[ "${AMDL_SKIP_PYINSTALLER:-0}" == "1" ]]; then
 PLIST
   echo ">>> Skipping PyInstaller (AMDL_SKIP_PYINSTALLER=1)"
 else
-  pyinstaller "${PYI_ARGS[@]}" src/amdl/desktop_entry.py
+  pyinstaller \
+    --distpath "$ROOT_DIR/dist" \
+    --workpath "$ROOT_DIR/build" \
+    --noconfirm \
+    "$ROOT_DIR/$APP_NAME.spec"
 fi
 
 # ── Step 5: Collect output ─────────────────────────────────────

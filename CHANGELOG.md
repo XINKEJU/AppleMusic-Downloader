@@ -22,6 +22,12 @@
 - Bounded task logs (2000 lines) and finished-task history (50 entries)
 - Synchronised `docs/api.md`, `requirements.txt` and `pyproject.toml`
 
+### Packaging
+- Replaced the auto-generated PyInstaller CLI invocation with a hand-maintained `AppleMusicDownloader.spec` that only bundles what the desktop app imports: the ~970 unused yt-dlp extractors, CLI-only dependencies (`gamdl.cli`, prompt_toolkit/wcwidth), non-JPEG/PNG Pillow plugins and unused stdlib modules are excluded
+- yt-dlp now runs with `auto_init=False` (extractor discovery skipped; only `HlsFD`/`HttpFD` are used)
+- Desktop bundle size reduced: macOS `.app` 77.2 MB → 54.4 MB, DMG 50.5 MB → 29.3 MB, Linux/Windows onefile builds likewise
+- Added `--selfcheck` / `AMDL_SELFCHECK=1` to verify a packaged bundle's runtime dependencies without opening the UI
+
 ## [2.5.0] — 2026-09-25
 
 ### Added
