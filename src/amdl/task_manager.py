@@ -36,6 +36,34 @@ except Exception as _import_err:
 _task_manager: TaskManager | None = None
 
 
+def _resolve_task_path(
+    key: str,
+    val: str | Path,
+    data_dir: Path,
+    home: Path | None = None,
+) -> Path:
+    """Resolve a user-supplied path safely, independent of the process cwd.
+
+    A packaged macOS .app starts with cwd="/" (read-only). Calling
+    ``Path("./Apple Music").resolve()`` in that context yields
+    ``/Apple Music`` and fails with EROFS. Relative paths that do not exist
+    yet must therefore be anchored to a writable user directory instead.
+    """
+    p = Path(val)
+    if p.is_absolute():
+        return p
+    if p.exists():
+        return p.resolve()
+    data_candidate = (data_dir / p).resolve()
+    if data_candidate.exists():
+        return data_candidate
+    if key == "temp_path":
+        return data_candidate
+    if key == "output_path":
+        return ((home or Path.home()) / "Music" / p).resolve()
+    return p.resolve()
+
+
 def get_task_manager() -> TaskManager:
     """Get the global TaskManager singleton."""
     global _task_manager
@@ -318,27 +346,11 @@ class TaskManager:
         for key in ("cookies_path", "output_path", "temp_path"):
             val = kwargs.get(key)
             if isinstance(val, (str, Path)):
-                p = Path(val)
-                if p.is_absolute():
-                    kwargs[key] = p
-                elif p.exists():
-                    kwargs[key] = p.resolve()
-                elif (_data_dir / p).exists():
-                    kwargs[key] = (_data_dir / p).resolve()
-                else:
-                    kwargs[key] = p.resolve()
+                kwargs[key] = _resolve_task_path(key, val, _data_dir)
 
         wvd = kwargs.get("wvd_path")
         if isinstance(wvd, (str, Path)) and wvd:
-            p = Path(wvd)
-            if p.is_absolute():
-                kwargs["wvd_path"] = p
-            elif p.exists():
-                kwargs["wvd_path"] = p.resolve()
-            elif (_data_dir / p).exists():
-                kwargs["wvd_path"] = (_data_dir / p).resolve()
-            else:
-                kwargs["wvd_path"] = p.resolve()
+            kwargs["wvd_path"] = _resolve_task_path("wvd_path", wvd, _data_dir)
 
         try:
             err_count = await _download_urls_async(

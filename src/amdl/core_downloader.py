@@ -60,7 +60,7 @@ from gamdl.interface.exceptions import (
     GamdlInterfaceDecryptionNotAvailableError,
     GamdlInterfaceMediaNotStreamableError,
 )
-from gamdl.interface.types import DecryptionKeyAv
+from gamdl.interface.types import Cover, DecryptionKeyAv
 
 LogCallback = Callable[[str], None]
 
@@ -109,6 +109,60 @@ async def iter_playlist_items(
                 "current_title": metadata.get("attributes", {}).get("name", ""),
             })
         yield item
+
+
+def _fallback_cover(metadata: dict | None, base_iface) -> Cover:
+    """Build a usable Cover when Apple Music returns incomplete artwork data.
+
+    gamdl's song downloader unconditionally reads ``media.cover.file_extension``
+    and ``media.cover.url``; returning ``None`` on a cover failure therefore
+    crashes the whole parse/download pipeline. This fallback keeps the audio
+    download working and degrades only the embedded cover art.
+    """
+    artwork = ((metadata or {}).get("attributes") or {}).get("artwork") or {}
+    template_url = artwork.get("url") or ""
+    fmt = base_iface.cover_format
+    if fmt == CoverFormat.RAW:
+        # raw mode requires fetching/probing the original image; fall back to jpg
+        fmt = CoverFormat.JPG
+    url = (
+        base_iface.format_cover(template_url, base_iface.cover_size, fmt)
+        if template_url
+        else ""
+    )
+    return Cover(
+        template_url=template_url,
+        url=url,
+        file_extension=f".{fmt.value}",
+    )
+
+
+def _install_safe_cover_bytes(base_iface, log) -> None:
+    """Make cover-image downloads non-fatal (empty URL, CDN errors, timeouts)."""
+    original_get_cover_bytes = base_iface.get_cover_bytes
+
+    async def _safe_get_cover_bytes(cover_url: str | None) -> bytes | None:
+        if not cover_url:
+            return None
+        try:
+            return await original_get_cover_bytes(cover_url)
+        except Exception as e:
+            log.debug("cover bytes download failed for %s: %s", cover_url, e)
+            return None
+
+    base_iface.get_cover_bytes = _safe_get_cover_bytes
+
+
+async def _resolve_cover(metadata: dict | None, base_iface, log) -> Cover:
+    """Resolve a cover, degrading gracefully instead of returning ``None``."""
+    try:
+        cover = await base_iface.get_cover(metadata)
+        if cover and cover.file_extension:
+            return cover
+        raise ValueError("get_cover returned an empty cover")
+    except Exception as e:
+        log.debug("cover fetch failed for %s: %s", (metadata or {}).get("id"), e)
+        return _fallback_cover(metadata, base_iface)
 
 
 # ── logger ──────────────────────────────────────────────
@@ -616,6 +670,7 @@ async def _download_urls_async(
         apple_music_api=api, cover_format=cover_format, cover_size=cover_size,
         wvd_path=str(wvd_path) if wvd_path else None,
     )
+    _install_safe_cover_bytes(base_iface, log)
     log.info("AppleMusicBaseInterface created, building AppleMusicInterface...")
     song_priority = [codec_song]
     for c in (SongCodec.AAC_WEB, SongCodec.AAC_HE_WEB):
@@ -712,11 +767,7 @@ async def _download_urls_async(
             media.playlist_tags = song_iface.base.get_playlist_tags(media.playlist_metadata, media.index)
 
         async def _fetch_cover():
-            try:
-                return await song_iface.base.get_cover(media.media_metadata)
-            except Exception as e:
-                log.debug("cover fetch failed for %s: %s", media.media_id, e)
-                return None
+            return await _resolve_cover(media.media_metadata, song_iface.base, log)
 
         async def _fetch_lyrics():
             if no_synced_lyrics:
@@ -750,7 +801,7 @@ async def _download_urls_async(
             _fetch_lyrics(),
             _fetch_playback(),
         )
-        media.cover = cover_res
+        media.cover = cover_res or _fallback_cover(media.media_metadata, song_iface.base)
         media.lyrics = lyrics_res
 
         tags_extracted = False
