@@ -492,16 +492,28 @@ impl AppleMusicApi {
     /// Catalog song search (`types=songs` only) — used by the in-app search
     /// box so songs outside the user's library are reachable too.
     pub async fn search_songs(&self, term: &str, limit: u32) -> Result<Value, ApiError> {
+        self.search_songs_page(term, limit, 0).await
+    }
+
+    /// Catalog song search with pagination. Apple caps `limit` at 25 or 50
+    /// depending on the developer token, so callers should page in chunks of
+    /// 25 with increasing `offset`.
+    pub async fn search_songs_page(
+        &self,
+        term: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Value, ApiError> {
         let uri = Self::fill_uri(SEARCH_URI, &[("storefront", &self.storefront)]);
-        self.amp_request(
-            &uri,
-            &[
-                ("term", term.to_string()),
-                ("limit", limit.to_string()),
-                ("types", "songs".into()),
-            ],
-        )
-        .await
+        let mut params = vec![
+            ("term", term.to_string()),
+            ("limit", limit.to_string()),
+            ("types", "songs".to_string()),
+        ];
+        if offset > 0 {
+            params.push(("offset", offset.to_string()));
+        }
+        self.amp_request(&uri, &params).await
     }
 
     // ── Assets / webplayback / license ─────────────────────────────────

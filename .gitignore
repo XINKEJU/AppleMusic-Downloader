@@ -79,3 +79,8 @@ rust/crates/amdl-app/gen/
 
 # ── WorkBuddy local workspace data ─────────────────────────
 .workbuddy/
+
+# Local SQLite database (when data_dir resolves to the repo root)
+amdl.db
+amdl.db-shm
+amdl.db-wal

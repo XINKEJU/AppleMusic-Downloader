@@ -498,7 +498,11 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let addr: SocketAddr = listener.local_addr().unwrap();
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-        let state = build_app_state();
+        let mut state = amdl_server::AppState::with_store(
+            Arc::new(amdl_core::engine::NativeExecutor),
+            Arc::new(amdl_core::db::Store::open_in_memory().unwrap()),
+        );
+        state.frontend_dir = resolve_frontend_dir();
         assert!(state.frontend_dir.is_some());
         let server = tokio::spawn(async move { amdl_server::serve_listener(state, listener).await });
 

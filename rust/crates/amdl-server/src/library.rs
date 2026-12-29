@@ -1,6 +1,6 @@
 //! Account status, Apple Music library browsing and export endpoints.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,10 +13,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use amdl_core::apple_music::AppleMusicApi;
+use amdl_core::db::{normalize_search_query, now_secs};
 use amdl_core::error::ApiError;
 use amdl_core::library::{
-    export_songs, fetch_all_library_songs, search_catalog_songs, song_lyrics as extract_song_lyrics,
-    songs_for_export, ExportFormat, LibrarySong,
+    export_songs, fetch_all_library_songs, search_catalog_songs_page,
+    song_lyrics as extract_song_lyrics, songs_for_export, ExportFormat, LibrarySong,
 };
 use amdl_core::{paths, settings};
 
@@ -39,6 +40,14 @@ const LYRICS_TTL: Duration = Duration::from_secs(3600);
 const LYRICS_DISK_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Storefront used for anonymous catalog calls when no account is signed in.
 const FALLBACK_STOREFRONT: &str = "cn";
+/// Cached catalog search chunks stay fresh for six hours (SQLite).
+const SEARCH_CACHE_TTL_SECS: i64 = 6 * 3600;
+/// Apple's search endpoint caps `limit` at 25 or 50 depending on the token,
+/// so pages are always requested in conservative 25-item chunks.
+const SEARCH_PAGE_SIZE: u32 = 25;
+/// Empirically Apple's search endpoint stops returning songs at offset 200
+/// (eight 25-item chunks); the UI pages up to this many results.
+const MAX_CATALOG_RESULTS: u32 = 200;
 
 pub fn session_cookies_path() -> PathBuf {
     paths::data_dir().join(SESSION_COOKIES_FILE)
@@ -194,6 +203,9 @@ pub async fn account_status(State(state): State<AppState>) -> Response {
 
 pub async fn logout(State(state): State<AppState>) -> Json<Value> {
     clear_session(&state.caches);
+    if let Err(err) = state.db.clear_library() {
+        tracing::warn!(error = %err, "failed to clear persisted library snapshot");
+    }
     Json(json!({ "ok": true }))
 }
 
@@ -249,16 +261,44 @@ async fn load_library(state: &AppState, refresh: bool) -> Result<LoadedLibrary, 
                 }
             }
         }
+        // Fresh SQLite snapshot survives restarts and app upgrades.
+        if let Some(snapshot) = state.db.load_library() {
+            let age = now_secs() - snapshot.synced_at;
+            if !snapshot.songs.is_empty()
+                && age >= 0
+                && age < LIBRARY_TTL.as_secs() as i64
+            {
+                if let Ok(mut guard) = state.caches.library.lock() {
+                    *guard = Some(LibraryCache {
+                        fetched_at: Instant::now(),
+                        cookies_path: key,
+                        storefront: snapshot.storefront.clone(),
+                        songs: snapshot.songs.clone(),
+                    });
+                }
+                return Ok(LoadedLibrary {
+                    storefront: snapshot.storefront,
+                    songs: snapshot.songs,
+                    cached: true,
+                });
+            }
+        }
     }
 
-    let api = AppleMusicApi::create_from_netscape_cookies(&path, None, "zh-CN")
-        .await
-        .map_err(|err| declined(upstream_status(&err), &err.to_string()))?;
-    let songs = fetch_all_library_songs(&api)
-        .await
-        .map_err(|err| declined(upstream_status(&err), &err.to_string()))?;
+    let api = match AppleMusicApi::create_from_netscape_cookies(&path, None, "zh-CN").await {
+        Ok(api) => api,
+        Err(err) => return library_or_snapshot(state, err),
+    };
+    let songs = match fetch_all_library_songs(&api).await {
+        Ok(songs) => songs,
+        Err(err) => return library_or_snapshot(state, err),
+    };
     let storefront = api.storefront.clone();
 
+    if let Err(err) = state.db.save_library(&storefront, &songs) {
+        tracing::warn!(error = %err, "failed to persist library snapshot");
+    }
+    let _ = state.db.set_meta("last_storefront", &storefront);
     if let Ok(mut guard) = state.caches.library.lock() {
         *guard = Some(LibraryCache {
             fetched_at: Instant::now(),
@@ -272,6 +312,29 @@ async fn load_library(state: &AppState, refresh: bool) -> Result<LoadedLibrary, 
         songs,
         cached: false,
     })
+}
+
+fn is_auth_error(err: &ApiError) -> bool {
+    matches!(err, ApiError::Invalid(_))
+        || matches!(err, ApiError::Status { status, .. } if *status == 401 || *status == 403)
+}
+
+/// Serve the persisted library snapshot when a refresh fails for a transient
+/// reason; auth failures must surface so the user can re-authenticate.
+fn library_or_snapshot(state: &AppState, err: ApiError) -> Result<LoadedLibrary, Response> {
+    if !is_auth_error(&err) {
+        if let Some(snapshot) = state.db.load_library() {
+            if !snapshot.songs.is_empty() {
+                tracing::warn!(error = %err, "library refresh failed; serving persisted snapshot");
+                return Ok(LoadedLibrary {
+                    storefront: snapshot.storefront,
+                    songs: snapshot.songs,
+                    cached: true,
+                });
+            }
+        }
+    }
+    Err(declined(upstream_status(&err), &err.to_string()))
 }
 
 pub async fn library_songs(
@@ -310,6 +373,11 @@ fn fallback_storefront(state: &AppState) -> String {
             }
         }
     }
+    if let Some(sf) = state.db.get_meta("last_storefront") {
+        if !sf.is_empty() {
+            return sf;
+        }
+    }
     FALLBACK_STOREFRONT.to_string()
 }
 
@@ -340,6 +408,7 @@ pub(crate) async fn catalog_api(state: &AppState) -> Result<AppleMusicApi, ApiEr
             AppleMusicApi::create(Some(&storefront), "zh-CN", None, None).await?
         }
     };
+    let _ = state.db.set_meta("last_storefront", &api.storefront);
     let mut guard = state.caches.catalog_api.lock().await;
     *guard = Some((Instant::now(), api.clone()));
     Ok(api)
@@ -356,34 +425,270 @@ pub async fn warm_catalog_api(state: &AppState) {
 pub struct CatalogSearchQuery {
     term: Option<String>,
     limit: Option<u32>,
+    offset: Option<u32>,
 }
 
-/// GET /api/catalog/search?term=&limit= — search the whole Apple Music
-/// catalog (not just the user's library) for songs.
+struct SearchOutcome {
+    songs: Vec<LibrarySong>,
+    has_more: bool,
+    cached: bool,
+    /// Results known to exist up to the end of this page (used for history).
+    known_total: i64,
+}
+
+/// Serve one page of catalog search from SQLite, fetching missing/stale
+/// 25-item chunks from Apple in parallel. Chunks are persisted so a restart
+/// or a repeated query answers from the database without hitting the network.
+async fn search_with_store(
+    state: &AppState,
+    term: &str,
+    query_key: &str,
+    storefront: &mut String,
+    offset: u32,
+    limit: u32,
+) -> Result<SearchOutcome, ApiError> {
+    let first_chunk = offset / SEARCH_PAGE_SIZE * SEARCH_PAGE_SIZE;
+    let end = offset
+        .saturating_add(limit)
+        .min(MAX_CATALOG_RESULTS + SEARCH_PAGE_SIZE);
+    let chunk_offsets: Vec<u32> = (first_chunk..end)
+        .step_by(SEARCH_PAGE_SIZE as usize)
+        .collect();
+    let now = now_secs();
+
+    let mut pages: BTreeMap<u32, Vec<LibrarySong>> = BTreeMap::new();
+    let mut missing: Vec<u32> = Vec::new();
+    let check_cache = |sf: &str,
+                           pages: &mut BTreeMap<u32, Vec<LibrarySong>>,
+                           missing: &mut Vec<u32>| {
+        pages.clear();
+        missing.clear();
+        for &off in &chunk_offsets {
+            match state
+                .db
+                .cached_catalog_page(sf, query_key, off, SEARCH_PAGE_SIZE)
+            {
+                Some(page) if now - page.fetched_at <= SEARCH_CACHE_TTL_SECS => {
+                    pages.insert(off, page.songs);
+                }
+                Some(page) => {
+                    // Keep the stale page as a fallback if the refresh fails.
+                    pages.insert(off, page.songs);
+                    missing.push(off);
+                }
+                None => missing.push(off),
+            }
+        }
+        // A fresh short chunk marks the end of the result set: later chunks
+        // are known to be empty and must not trigger extra upstream fetches.
+        if let Some(cut) = chunk_offsets.iter().rev().find_map(|off| {
+            if missing.contains(off) {
+                return None;
+            }
+            pages
+                .get(off)
+                .filter(|songs| songs.len() < SEARCH_PAGE_SIZE as usize)
+                .map(|_| *off)
+        }) {
+            missing.retain(|off| *off <= cut);
+        }
+    };
+    check_cache(storefront, &mut pages, &mut missing);
+    let mut cached_only = missing.is_empty();
+
+    if !cached_only {
+        let api = catalog_api(state).await?;
+        if api.storefront != *storefront {
+            *storefront = api.storefront.clone();
+            check_cache(storefront, &mut pages, &mut missing);
+            cached_only = missing.is_empty();
+        }
+        let _ = state.db.set_meta("last_storefront", storefront);
+        if !missing.is_empty() {
+            let futures = missing.iter().map(|&off| {
+                let api = api.clone();
+                let term = term.to_string();
+                async move {
+                    let result =
+                        search_catalog_songs_page(&api, &term, SEARCH_PAGE_SIZE, off).await;
+                    (off, result)
+                }
+            });
+            let results = futures_util::future::join_all(futures).await;
+            let mut refreshed_any = false;
+            for (off, result) in results {
+                match result {
+                    Ok(songs) => {
+                        refreshed_any = true;
+                        if let Err(err) = state.db.save_catalog_page(
+                            storefront,
+                            query_key,
+                            off,
+                            SEARCH_PAGE_SIZE,
+                            &songs,
+                            now_secs(),
+                        ) {
+                            tracing::warn!(error = %err, "failed to persist catalog search page");
+                        }
+                        pages.insert(off, songs);
+                    }
+                    Err(err) => {
+                        let fallback_ok = pages
+                            .get(&off)
+                            .map(|songs| !songs.is_empty())
+                            .unwrap_or(false);
+                        if !fallback_ok {
+                            return Err(err);
+                        }
+                        tracing::warn!(
+                            offset = off,
+                            error = %err,
+                            "catalog search refresh failed; serving stale page"
+                        );
+                    }
+                }
+            }
+            if refreshed_any {
+                cached_only = false;
+            }
+        }
+    }
+
+    let mut all: Vec<LibrarySong> = Vec::new();
+    let mut last_len = 0usize;
+    for (i, &off) in chunk_offsets.iter().enumerate() {
+        let mut chunk = pages.remove(&off).unwrap_or_default();
+        if i + 1 == chunk_offsets.len() {
+            last_len = chunk.len();
+        }
+        all.append(&mut chunk);
+    }
+
+    let rel_start = (offset - first_chunk) as usize;
+    let start = rel_start.min(all.len());
+    let stop = (rel_start + limit as usize).min(all.len());
+    let songs = all[start..stop].to_vec();
+    let global_loaded = first_chunk as usize + all.len();
+    let displayed_end = offset as usize + songs.len();
+    let exhausted =
+        last_len < SEARCH_PAGE_SIZE as usize || global_loaded >= MAX_CATALOG_RESULTS as usize;
+    let has_more = displayed_end < MAX_CATALOG_RESULTS as usize
+        && (displayed_end < global_loaded || !exhausted);
+
+    Ok(SearchOutcome {
+        songs,
+        has_more,
+        cached: cached_only,
+        known_total: displayed_end as i64,
+    })
+}
+
+/// GET /api/catalog/search?term=&limit=&offset= — search the whole Apple
+/// Music catalog (not just the user's library) for songs. Pages are cached in
+/// SQLite; `has_more`/`next_offset` drive the UI's "load more" button.
 pub async fn catalog_search(
     State(state): State<AppState>,
     Query(q): Query<CatalogSearchQuery>,
 ) -> Response {
-    let term = q.term.unwrap_or_default().trim().to_string();
+    let term = q
+        .term
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if term.is_empty() {
-        return Json(json!({"term": "", "storefront": "", "songs": [], "total": 0}))
-            .into_response();
-    }
-    let limit = q.limit.unwrap_or(25).clamp(1, 50);
-    let api = match catalog_api(&state).await {
-        Ok(api) => api,
-        Err(err) => return declined(upstream_status(&err), &err.to_string()),
-    };
-    match search_catalog_songs(&api, &term, limit).await {
-        Ok(songs) => Json(json!({
-            "term": term,
-            "storefront": api.storefront,
-            "total": songs.len(),
-            "songs": songs,
+        return Json(json!({
+            "term": "",
+            "storefront": "",
+            "songs": [],
+            "total": 0,
+            "offset": 0,
+            "limit": 0,
+            "has_more": false,
+            "next_offset": 0,
+            "cached": false,
         }))
-        .into_response(),
+        .into_response();
+    }
+    let limit = q.limit.unwrap_or(50).clamp(1, MAX_CATALOG_RESULTS);
+    let offset = q.offset.unwrap_or(0);
+    if offset >= MAX_CATALOG_RESULTS {
+        // Past the known end of Apple's result set: never spend a round trip.
+        let storefront = fallback_storefront(&state);
+        return Json(json!({
+            "term": term,
+            "storefront": storefront,
+            "songs": [],
+            "total": 0,
+            "offset": offset,
+            "limit": limit,
+            "has_more": false,
+            "next_offset": offset,
+            "cached": true,
+        }))
+        .into_response();
+    }
+    let query_key = normalize_search_query(&term);
+    let mut storefront = fallback_storefront(&state);
+
+    match search_with_store(&state, &term, &query_key, &mut storefront, offset, limit).await {
+        Ok(out) => {
+            if offset == 0 {
+                if let Err(err) =
+                    state
+                        .db
+                        .record_search(&storefront, &query_key, &term, out.known_total)
+                {
+                    tracing::warn!(error = %err, "failed to record search history");
+                }
+            }
+            let next_offset = offset + out.songs.len() as u32;
+            Json(json!({
+                "term": term,
+                "storefront": storefront,
+                "total": out.songs.len(),
+                "songs": out.songs,
+                "offset": offset,
+                "limit": limit,
+                "has_more": out.has_more,
+                "next_offset": next_offset,
+                "cached": out.cached,
+            }))
+            .into_response()
+        }
         Err(err) => declined(upstream_status(&err), &err.to_string()),
     }
+}
+
+#[derive(Deserialize, Default)]
+pub struct HistoryQuery {
+    limit: Option<u32>,
+}
+
+/// GET /api/catalog/search/history?limit= — recent catalog searches from SQLite.
+pub async fn catalog_search_history(
+    State(state): State<AppState>,
+    Query(q): Query<HistoryQuery>,
+) -> Response {
+    let storefront = fallback_storefront(&state);
+    let limit = q.limit.unwrap_or(10).clamp(1, 50) as usize;
+    let items = state
+        .db
+        .search_history(&storefront, limit)
+        .unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "failed to read search history");
+            Vec::new()
+        });
+    Json(json!({ "storefront": storefront, "items": items })).into_response()
+}
+
+/// DELETE /api/catalog/search/history — clear recent catalog searches.
+pub async fn clear_catalog_search_history(State(state): State<AppState>) -> Response {
+    let storefront = fallback_storefront(&state);
+    if let Err(err) = state.db.clear_search_history(Some(&storefront)) {
+        tracing::warn!(error = %err, "failed to clear search history");
+    }
+    Json(json!({ "ok": true })).into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -416,20 +721,12 @@ fn read_disk_lyrics_in(dir: &std::path::Path, id: &str) -> Option<Value> {
     Some(payload)
 }
 
-fn write_disk_lyrics_in(dir: &std::path::Path, id: &str, payload: &Value) {
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    if let Ok(raw) = serde_json::to_vec(payload) {
-        let _ = std::fs::write(dir.join(format!("{id}.json")), raw);
-    }
-}
-
 /// GET /api/lyrics?id=<catalogSongId> — lyrics for the player/lyrics panel.
 /// `plain` is stanza text, `synced` is LRC; both `null` when the song has none.
 ///
-/// Lookup order: in-memory cache -> on-disk cache -> upstream (lyrics-only
-/// fetch). Positive answers are written back to both caches.
+/// Lookup order: in-memory cache -> SQLite cache -> legacy disk JSON ->
+/// upstream (lyrics-only fetch). Positive answers are written back to both
+/// caches. (The SQLite table lives in `amdl.db`.)
 pub async fn lyrics_for_song(
     State(state): State<AppState>,
     Query(q): Query<LyricsQuery>,
@@ -445,10 +742,19 @@ pub async fn lyrics_for_song(
             }
         }
     }
-    let disk_dir = lyrics_cache_dir();
-    if let Some(payload) = read_disk_lyrics_in(&disk_dir, &id) {
+    let persist_ttl = LYRICS_DISK_TTL.as_secs() as i64;
+    if let Some(payload) = state.db.cached_lyrics(&id, persist_ttl) {
         if let Ok(mut guard) = state.caches.lyrics.lock() {
-            guard.insert(id, (Instant::now(), payload.clone()));
+            guard.insert(id.clone(), (Instant::now(), payload.clone()));
+        }
+        return Json(payload).into_response();
+    }
+    // Legacy per-song JSON cache from older versions: import it once.
+    let legacy_dir = lyrics_cache_dir();
+    if let Some(payload) = read_disk_lyrics_in(&legacy_dir, &id) {
+        let _ = state.db.save_lyrics(&id, &payload);
+        if let Ok(mut guard) = state.caches.lyrics.lock() {
+            guard.insert(id.clone(), (Instant::now(), payload.clone()));
         }
         return Json(payload).into_response();
     }
@@ -469,7 +775,9 @@ pub async fn lyrics_for_song(
             // Only cache positive answers: an empty payload is usually a
             // transient upstream miss and should not stick for the whole TTL.
             if has_lyrics {
-                write_disk_lyrics_in(&disk_dir, &id, &payload);
+                if let Err(err) = state.db.save_lyrics(&id, &payload) {
+                    tracing::warn!(error = %err, "failed to persist lyrics");
+                }
                 if let Ok(mut guard) = state.caches.lyrics.lock() {
                     guard.insert(id, (Instant::now(), payload.clone()));
                 }
@@ -742,24 +1050,182 @@ mod tests {
     }
 
     #[test]
-    fn disk_lyrics_roundtrip_and_validation() {
+    fn legacy_disk_lyrics_are_validated() {
         let dir = std::env::temp_dir().join(format!("amdl-lyrics-{}", uuid::Uuid::new_v4()));
         assert!(read_disk_lyrics_in(&dir, "123").is_none());
 
+        std::fs::create_dir_all(&dir).unwrap();
         let positive = json!({"id": "123", "plain": "a", "synced": null, "has_lyrics": true});
-        write_disk_lyrics_in(&dir, "123", &positive);
+        std::fs::write(dir.join("123.json"), serde_json::to_vec(&positive).unwrap()).unwrap();
         assert_eq!(read_disk_lyrics_in(&dir, "123"), Some(positive));
 
         // Empty answers are never served from disk.
-        write_disk_lyrics_in(
-            &dir,
-            "456",
-            &json!({"id": "456", "plain": null, "synced": null, "has_lyrics": false}),
-        );
+        let empty = json!({"id": "456", "plain": null, "synced": null, "has_lyrics": false});
+        std::fs::write(dir.join("456.json"), serde_json::to_vec(&empty).unwrap()).unwrap();
         assert!(read_disk_lyrics_in(&dir, "456").is_none());
 
         std::fs::write(dir.join("789.json"), b"not-json").unwrap();
         assert!(read_disk_lyrics_in(&dir, "789").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn lyrics_returns_sqlite_cached_payload_without_network() {
+        let state = test_state();
+        let payload = json!({"id": "1440871420", "plain": "Hello\nWorld", "synced": "[00:00.00] Hello", "has_lyrics": true});
+        state.db.save_lyrics("1440871420", &payload).unwrap();
+        let app = crate::build_router(state);
+        let resp = app
+            .oneshot(
+                HttpRequest::get("/api/lyrics?id=1440871420")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body["has_lyrics"], json!(true));
+        assert_eq!(body["plain"], json!("Hello\nWorld"));
+    }
+
+    #[tokio::test]
+    async fn catalog_search_reads_pages_from_sqlite_without_network() {
+        let state = test_state();
+        state.db.set_meta("last_storefront", "cn").unwrap();
+        let page0: Vec<_> = (0..25)
+            .map(|i| LibrarySong {
+                id: format!("100{i}"),
+                catalog_id: Some(format!("100{i}")),
+                title: format!("晴天 {i}"),
+                artist: "周杰伦".into(),
+                album: "叶惠美".into(),
+                duration_ms: 269_000,
+                artwork_url: None,
+                preview_url: None,
+                url: Some(format!("https://music.apple.com/cn/song/100{i}")),
+                has_lyrics: true,
+            })
+            .collect();
+        state
+            .db
+            .save_catalog_page("cn", "晴天", 0, 25, &page0, now_secs())
+            .unwrap();
+        let app = crate::build_router(state);
+
+        // First page: 10 of 25 cached items, more remain inside the chunk.
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/catalog/search?term=%E6%99%B4%E5%A4%A9&limit=10&offset=0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body["cached"], json!(true));
+        assert_eq!(body["total"], json!(10));
+        assert_eq!(body["songs"].as_array().unwrap().len(), 10);
+        assert_eq!(body["songs"][0]["title"], json!("晴天 0"));
+        assert_eq!(body["has_more"], json!(true));
+        assert_eq!(body["next_offset"], json!(10));
+
+        // Cached search is recorded in SQLite history.
+        let resp = app
+            .clone()
+            .oneshot(HttpRequest::get("/api/catalog/search/history?limit=5").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let history = body_json(resp).await;
+        assert_eq!(history["items"][0]["term"], json!("晴天"));
+    }
+
+    #[tokio::test]
+    async fn catalog_search_aggregates_short_chunk_and_reports_no_more() {
+        let state = test_state();
+        state.db.set_meta("last_storefront", "cn").unwrap();
+        let page0: Vec<_> = (0..25).map(|i| sample_song_with_id(&format!("200{i}"), i)).collect();
+        let page1: Vec<_> = (0..10).map(|i| sample_song_with_id(&format!("300{i}"), 25 + i)).collect();
+        state.db.save_catalog_page("cn", "love", 0, 25, &page0, now_secs()).unwrap();
+        state.db.save_catalog_page("cn", "love", 25, 25, &page1, now_secs()).unwrap();
+        let app = crate::build_router(state);
+
+        let resp = app
+            .oneshot(
+                HttpRequest::get("/api/catalog/search?term=love&limit=50&offset=0")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body["cached"], json!(true));
+        assert_eq!(body["total"], json!(35));
+        assert_eq!(body["has_more"], json!(false));
+        assert_eq!(body["next_offset"], json!(35));
+        assert_eq!(body["songs"][0]["title"], json!("Song 0"));
+        assert_eq!(body["songs"][34]["title"], json!("Song 34"));
+    }
+
+    #[tokio::test]
+    async fn catalog_search_at_offset_reads_only_cached_short_tail() {
+        let state = test_state();
+        state.db.set_meta("last_storefront", "cn").unwrap();
+        let page0: Vec<_> = (0..25).map(|i| sample_song_with_id(&format!("400{i}"), i)).collect();
+        let page1: Vec<_> = (0..10).map(|i| sample_song_with_id(&format!("500{i}"), 25 + i)).collect();
+        state.db.save_catalog_page("cn", "tail", 0, 25, &page0, now_secs()).unwrap();
+        state.db.save_catalog_page("cn", "tail", 25, 25, &page1, now_secs()).unwrap();
+        let app = crate::build_router(state);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/catalog/search?term=tail&limit=25&offset=30")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = body_json(resp).await;
+        assert_eq!(body["cached"], json!(true));
+        assert_eq!(body["total"], json!(5));
+        assert_eq!(body["songs"][0]["title"], json!("Song 30"));
+        assert_eq!(body["has_more"], json!(false));
+
+        // Clearing history removes the recorded query.
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::delete("/api/catalog/search/history")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let resp = app
+            .oneshot(HttpRequest::get("/api/catalog/search/history").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let history = body_json(resp).await;
+        assert_eq!(history["items"], json!([]));
+    }
+
+    fn sample_song_with_id(id: &str, index: usize) -> LibrarySong {
+        LibrarySong {
+            id: id.into(),
+            catalog_id: Some(id.into()),
+            title: format!("Song {index}"),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            duration_ms: 200_000,
+            artwork_url: None,
+            preview_url: None,
+            url: Some(format!("https://music.apple.com/cn/song/{id}")),
+            has_lyrics: false,
+        }
     }
 }

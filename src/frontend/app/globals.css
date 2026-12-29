@@ -687,6 +687,33 @@ input[type="range"].progress-range::-webkit-slider-thumb {
   height: 32px;
   font-size: 12px;
 }
+/* Recent-search chips (catalog tab, persisted by the server SQLite store). */
+.history-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip-btn {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  background: var(--control-bg);
+  color: var(--text-body);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.chip-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 /* Unlayered `.input { width: 100% }` would otherwise win over w-[128px]. */
 .sort-select {
   width: 128px;

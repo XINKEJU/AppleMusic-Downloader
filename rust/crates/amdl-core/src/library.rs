@@ -3,7 +3,7 @@
 //! Turns AMP `/v1/me/library/songs` pages into a flat, UI-friendly song list
 //! and renders that list as CSV (spreadsheet) or M3U8 (playlist) text.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::apple_music::AppleMusicApi;
@@ -17,7 +17,7 @@ pub const LIBRARY_PAGE_SIZE: u32 = 100;
 pub const LIBRARY_MAX_PAGES: usize = 60;
 
 /// One song of the user's Apple Music library, flattened for display.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LibrarySong {
     /// Library resource id, e.g. `i.9oJNM6YsPWg3Vd8`.
     pub id: String,
@@ -174,11 +174,25 @@ pub async fn search_catalog_songs(
     term: &str,
     limit: u32,
 ) -> Result<Vec<LibrarySong>, ApiError> {
+    search_catalog_songs_page(api, term, limit, 0).await
+}
+
+/// Search one page of the Apple Music catalog for songs.
+///
+/// `offset` skips earlier results (page size 25 in practice — Apple caps the
+/// per-request `limit` at 25 for some tokens and 50 for others) and returns
+/// normalized [`LibrarySong`] rows.
+pub async fn search_catalog_songs_page(
+    api: &AppleMusicApi,
+    term: &str,
+    limit: u32,
+    offset: u32,
+) -> Result<Vec<LibrarySong>, ApiError> {
     let term = term.trim();
     if term.is_empty() {
         return Ok(Vec::new());
     }
-    let page = api.search_songs(term, limit).await?;
+    let page = api.search_songs_page(term, limit, offset).await?;
     Ok(page
         .pointer("/results/songs/data")
         .and_then(Value::as_array)

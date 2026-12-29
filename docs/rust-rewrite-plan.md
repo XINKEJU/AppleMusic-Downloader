@@ -216,3 +216,25 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
     5. 回退：CDP 拦截 `/api/playback/prepare` 返回 502，点击《尘埃》53 ms 内切到 `AudioPreview` 地址，toast「完整音频准备失败，已切换为 30 秒试听」，徽标「试听 30 秒」、进度 0:30、`paused=false`。无 `preview_url` 的《车站 (Live)》则显示准备失败错误提示。
   - 修复影响面：`amdl download --codec aac-web` 的 CLI 下载产物由此同时恢复可播放（此前该路径同样解出损坏 AAC）。
 - **未闭环 / 取舍**：完整播放首次准备耗时取决于曲目长度与网络（4 分钟曲约 4.6–5 s、30 分钟曲约 25 s），目前仅按 `{id}.m4a` 全量缓存、无容量上限与 LRU 淘汰（可通过「清除缓存」`DELETE /api/temp` 或设置保存清理）；歌词缓存只存正结果，上游偶发缺失时仍会回源。
+
+## 12. SQLite 持久化与曲库搜索分页（同日第四轮）
+
+- **问题**：持久化分散在浏览器 `localStorage`（`amdl_library_cache_v1`、`amdl_catalog_cache_v1`、`amdl_view_v1`、`amdl_lyrics_v1`）与服务端零散 JSON 文件（`lyrics-cache/*.json`），重启或换浏览器即丢失；曲库搜索前端硬编码 `searchCatalog(term, 30)`，只能显示 30 条。
+- **SQLite 存储层**（新增 `rust/crates/amdl-core/src/db.rs`，依赖 `rusqlite 0.32` `bundled`）：
+  - 数据库文件 `data_dir()/amdl.db`，WAL + `synchronous=NORMAL` + `busy_timeout=5s`；`Store` 由 `Mutex<Connection>` 保护，建表幂等。
+  - 表：`meta`（`last_storefront`）、`songs`（按 id 保存完整 `LibrarySong` JSON，供各表关联还原）、`catalog_search_pages`（`storefront, query_key, offset` → `fetched_at, item_count`）、`catalog_search_items`（`position → song_id`）、`search_history`（`term, result_count, searched_at`，毫秒单调递增，每 storefront 保留最近 50 条）、`library_state` / `library_songs`（资料库快照）、`lyrics`（`song_id → payload, fetched_at`）。
+  - `AppState` 新增 `db: Arc<Store>`；`AppState::new` 在非测试构建打开 `data_dir()/amdl.db`（失败回退内存库并告警），单元测试固定使用独立内存库，不触碰用户数据目录。
+- **曲库搜索分页（30 → 最多 200 条）**：
+  - 实测 Apple `/v1/catalog/{sf}/search` 的 `limit` 上限随 token 在 25/50 之间变化（超限报 400），但支持 `offset`，每页 25 条最多翻到 offset 200（8 页共 200 条）。服务端固定按 25 条对齐分块，并行抓取缺失块（`search_catalog_songs_page`），每块写入 SQLite，6 小时 TTL；大范围查询命中缓存时不构建 `catalog_api`、不触网。
+  - `GET /api/catalog/search?term=&limit=&offset=`：`limit` 默认 50、最大 200；`offset >= 200` 直接返回空页；响应新增 `offset/limit/has_more/next_offset/cached`；短块（<25 条）视为结果集末尾，后续块不再请求；过期块刷新失败时回退旧块并告警；只有 fresh 短块会截断后续块请求。
+  - 新增 `GET /api/catalog/search/history?limit=` 与 `DELETE /api/catalog/search/history`；`offset == 0` 的成功搜索写入历史（`result_count` 取已展示到的位置）。
+  - 前端 `searchCatalog(term, limit, offset)` 默认 50；`library.tsx` 移除 `amdl_catalog_cache_v1` 及本地 catalog 缓存逻辑，首次请求 50 条，底部显示「已显示 N 条」+「加载更多」（`next_offset` 续页、按 id 去重、切换查询时序列保护）；曲库模式直接展示全部已加载条目（不受本地 `PAGE_SIZE=100` 截断），资料库模式保留本地 100 条分页。
+  - 空查询时展示「最近搜索」`chip-btn` 列表（点击回填查询），支持「清除」；`i18n` 新增 `catalog_load_more / catalog_loading_more / catalog_shown / catalog_recent / catalog_clear_recent`（中英）。
+- **资料库与歌词迁移到 SQLite**：
+  - 资料库：成功抓取后 `save_library` 落库；`load_library(false)` 命中 30 分钟内快照直接返回（重启后同样生效）；上游刷新失败且非鉴权错误（401/403/`Invalid`）时回退 SQLite 快照并标 `cached=true`；`POST /api/account/logout` 清空 `library_state/library_songs`。
+  - 歌词：查询顺序改为 内存（1h）→ SQLite `lyrics`（7 天，仅 `has_lyrics=true`）→ 旧版 `data_dir()/lyrics-cache/{id}.json` 兼容读取并导入 SQLite → 上游；正结果写回内存与 SQLite；旧的 `write_disk_lyrics_in` 已移除。
+- **实测**：
+  - 冷搜索「晴天」4 页（`limit=50` × offset 0/50/100/150）各 0.46–0.83 s，累计 200 条且 id 全部唯一；SQLite 写入 200 songs / 8 pages / 200 items；重复请求与服务重启后 offset 0/50/150 均在 ~10 ms 内返回且 `cached=true`；offset 200 直接空页（不再联网）。
+  - 浏览器端到端（无头 Chrome 940×760）：输入「晴天」→ 50 条（`已显示 50 条` + 加载更多）→ 依次 100/150/200 条（每次 84–86 ms，均命中 SQLite），200 条时按钮消失；刷新后自动恢复曲库页签与查询，50 条 + 加载更多恢复用时 412 ms；清空输入出现「最近搜索：晴天」chip，点击回填搜索，点击「清除」后 chip 与服务端历史接口均为空；`pageErrors` 为空。
+  - `cargo test --workspace`：core 152 passed / 10 ignored（新增 db 测试 6 个）、mux 17、server 22（新增 SQLite 歌词/搜索缓存/分页聚合/历史测试 4 个）、app 6，0 failed；`npm run build` 通过；新增/修改代码 clippy 无告警。
+- **未闭环 / 取舍**：`library.tsx` 仍保留 `amdl_library_cache_v1`（首屏直出优化）与 `amdl_lyrics_v1`（歌词预取），服务端 SQLite 已成为权威持久层；两处前端缓存仅作加速，后续可逐步移除。搜索缓存按查询+storefront 累积，暂无容量上限/淘汰（历史仅保留 50 条）。

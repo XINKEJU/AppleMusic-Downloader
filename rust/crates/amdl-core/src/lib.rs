@@ -9,6 +9,7 @@ pub mod collection;
 pub mod converter;
 pub mod cookies;
 pub mod cover;
+pub mod db;
 pub mod deps;
 pub mod download;
 pub mod duration;

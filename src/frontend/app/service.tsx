@@ -576,19 +576,58 @@ export function classifyLoginError(err: unknown): { key: string; detail?: string
 export interface CatalogSearchResponse {
   term: string;
   storefront: string;
+  /** Number of songs in this page. */
   total: number;
   songs: LibrarySong[];
+  offset: number;
+  limit: number;
+  has_more: boolean;
+  next_offset: number;
+  cached: boolean;
+}
+
+export interface CatalogHistoryItem {
+  term: string;
+  result_count: number;
+  searched_at: number;
+}
+
+export interface CatalogHistoryResponse {
+  storefront: string;
+  items: CatalogHistoryItem[];
 }
 
 /** Search the whole Apple Music catalog (songs outside the library included). */
-export async function searchCatalog(term: string, limit = 25): Promise<CatalogSearchResponse> {
+export async function searchCatalog(
+  term: string,
+  limit = 50,
+  offset = 0,
+): Promise<CatalogSearchResponse> {
   const res = await fetch(
-    apiUrl(`/api/catalog/search?term=${encodeURIComponent(term)}&limit=${limit}`),
+    apiUrl(
+      `/api/catalog/search?term=${encodeURIComponent(term)}&limit=${limit}&offset=${offset}`,
+    ),
   );
   if (!res.ok) {
     throw new Error(await readErrorDetail(res, `search_${res.status}`));
   }
   return (await res.json()) as CatalogSearchResponse;
+}
+
+/** Recent catalog searches persisted in the local SQLite database. */
+export async function fetchCatalogHistory(limit = 8): Promise<CatalogHistoryResponse> {
+  const res = await fetch(apiUrl(`/api/catalog/search/history?limit=${limit}`));
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `search_history_${res.status}`));
+  }
+  return (await res.json()) as CatalogHistoryResponse;
+}
+
+export async function clearCatalogHistory(): Promise<void> {
+  const res = await fetch(apiUrl("/api/catalog/search/history"), { method: "DELETE" });
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `search_history_${res.status}`));
+  }
 }
 
 export interface LyricsResponse {

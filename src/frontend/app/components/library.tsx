@@ -9,8 +9,10 @@ import {
   DEFAULT_FORM,
   apiUrl,
   classifyLoginError,
+  clearCatalogHistory,
   exportLibrary,
   fetchAccount,
+  fetchCatalogHistory,
   fetchLibrary,
   isTauri,
   loginWithAppleId,
@@ -20,6 +22,7 @@ import {
   tauriInvoke,
   useSubmitTask,
   type AccountStatus,
+  type CatalogHistoryItem,
   type FormState,
   type LibrarySong,
 } from "../service";
@@ -29,9 +32,10 @@ type SortDir = "asc" | "desc";
 type Mode = "library" | "catalog";
 
 const PAGE_SIZE = 100;
+/** Songs requested per catalog search page (server fetches 25-item Apple chunks). */
+const CATALOG_PAGE_SIZE = 50;
 const VIEW_KEY = "amdl_library_view_v1";
 const LIB_CACHE_KEY = "amdl_library_cache_v1";
-const CATALOG_CACHE_KEY = "amdl_catalog_cache_v1";
 const SORT_KEYS: SortKey[] = ["default", "title", "artist", "album", "duration"];
 
 interface SavedView {
@@ -80,42 +84,6 @@ function writeLibraryCache(cache: LibraryCache) {
     localStorage.setItem(LIB_CACHE_KEY, JSON.stringify(cache));
   } catch {
     /* quota exceeded — in-memory list still works */
-  }
-}
-
-interface CatalogCache {
-  query: string;
-  songs: LibrarySong[];
-  /** Epoch ms of the fetch that produced `songs`. */
-  ts: number;
-}
-
-/** How long a catalog search result can be reused without re-querying. */
-const CATALOG_CACHE_TTL = 10 * 60 * 1000;
-
-/** Last catalog search, so switching tabs or reloading keeps the results. */
-function readCatalogCache(): CatalogCache | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = localStorage.getItem(CATALOG_CACHE_KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw) as Partial<CatalogCache>;
-    if (typeof data.query !== "string" || !Array.isArray(data.songs)) return null;
-    return {
-      query: data.query,
-      songs: data.songs,
-      ts: typeof data.ts === "number" ? data.ts : 0,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeCatalogCache(cache: CatalogCache) {
-  try {
-    localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    /* quota exceeded — results stay in memory only */
   }
 }
 
@@ -208,16 +176,15 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   const saved = savedRef.current;
   const savedCatalogQuery = typeof saved.catalogQuery === "string" ? saved.catalogQuery : "";
 
-  // ── catalog search (hydrated from the last matching search when possible) ──
-  const initialCatalogRef = useRef<CatalogCache | null | undefined>(undefined);
-  if (initialCatalogRef.current === undefined) initialCatalogRef.current = readCatalogCache();
-  const initialCatalog = initialCatalogRef.current;
-  const [catalogSongs, setCatalogSongs] = useState<LibrarySong[]>(
-    initialCatalog && initialCatalog.query === savedCatalogQuery ? initialCatalog.songs : [],
-  );
+  // ── catalog search (pages cached in the server's SQLite store) ──
+  const [catalogSongs, setCatalogSongs] = useState<LibrarySong[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogLoadingMore, setCatalogLoadingMore] = useState(false);
+  const [catalogHasMore, setCatalogHasMore] = useState(false);
+  const [catalogNextOffset, setCatalogNextOffset] = useState(0);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogNonce, setCatalogNonce] = useState(0);
+  const [catalogHistory, setCatalogHistory] = useState<CatalogHistoryItem[]>([]);
 
   const [mode, setMode] = useState<Mode>(saved.mode === "catalog" ? "catalog" : "library");
   const [search, setSearch] = useState(typeof saved.search === "string" ? saved.search : "");
@@ -294,8 +261,29 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     return () => window.removeEventListener(ACCOUNT_CHANGED_EVENT, onChange);
   }, [refreshAccount]);
 
-  // Catalog search: debounced, cancels stale responses, reuses the last
-  // matching result set (tab switches / reloads show it instantly).
+  // Recent catalog searches live in SQLite; refresh whenever the tab opens or
+  // a new first page is recorded.
+  const loadCatalogHistory = useCallback(async () => {
+    try {
+      const data = await fetchCatalogHistory(8);
+      setCatalogHistory(data.items);
+    } catch {
+      /* history is a convenience; search itself still works */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (mode === "catalog") loadCatalogHistory();
+  }, [mode, loadCatalogHistory]);
+
+  // Keep the live query reachable from async "load more" callbacks.
+  const catalogQueryRef = useRef(catalogQuery);
+  useEffect(() => {
+    catalogQueryRef.current = catalogQuery;
+  }, [catalogQuery]);
+
+  // Catalog search: debounced, cancels stale responses. The server persists
+  // pages in SQLite, so repeated queries and reloads are answered locally.
   useEffect(() => {
     if (mode !== "catalog") return;
     const term = catalogQuery.trim();
@@ -303,28 +291,28 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
       setCatalogSongs([]);
       setCatalogError(null);
       setCatalogLoading(false);
-      return;
-    }
-    const cached = readCatalogCache();
-    if (cached && cached.query === term && Date.now() - cached.ts < CATALOG_CACHE_TTL) {
-      setCatalogSongs(cached.songs);
-      setCatalogError(null);
-      setCatalogLoading(false);
+      setCatalogHasMore(false);
+      setCatalogNextOffset(0);
       return;
     }
     let cancelled = false;
     setCatalogLoading(true);
     setCatalogError(null);
+    setCatalogHasMore(false);
+    setCatalogNextOffset(0);
     const timer = setTimeout(() => {
-      searchCatalog(term, 30)
+      searchCatalog(term, CATALOG_PAGE_SIZE, 0)
         .then((data) => {
           if (cancelled) return;
           setCatalogSongs(data.songs);
-          writeCatalogCache({ query: term, songs: data.songs, ts: Date.now() });
+          setCatalogHasMore(data.has_more);
+          setCatalogNextOffset(data.next_offset);
+          loadCatalogHistory();
         })
         .catch((err) => {
           if (cancelled) return;
           setCatalogSongs([]);
+          setCatalogHasMore(false);
           setCatalogError(err instanceof Error ? err.message : String(err));
         })
         .finally(() => {
@@ -335,7 +323,45 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mode, catalogQuery, catalogNonce]);
+  }, [mode, catalogQuery, catalogNonce, loadCatalogHistory]);
+
+  const loadMoreCatalog = useCallback(async () => {
+    const term = catalogQueryRef.current.trim();
+    if (!term || catalogLoading || catalogLoadingMore || !catalogHasMore) return;
+    setCatalogLoadingMore(true);
+    try {
+      const data = await searchCatalog(term, CATALOG_PAGE_SIZE, catalogNextOffset);
+      if (catalogQueryRef.current.trim() !== term) return;
+      setCatalogSongs((prev) => {
+        const seen = new Set(prev.map((s) => s.id));
+        return [...prev, ...data.songs.filter((s) => !seen.has(s.id))];
+      });
+      setCatalogHasMore(data.has_more);
+      setCatalogNextOffset(data.next_offset);
+    } catch (err) {
+      if (catalogQueryRef.current.trim() !== term) return;
+      const detail = err instanceof Error ? err.message : String(err);
+      toast.error(t("library.catalog_error", { detail }));
+    } finally {
+      setCatalogLoadingMore(false);
+    }
+  }, [
+    catalogLoading,
+    catalogLoadingMore,
+    catalogHasMore,
+    catalogNextOffset,
+    t,
+    toast,
+  ]);
+
+  const handleClearCatalogHistory = useCallback(async () => {
+    try {
+      await clearCatalogHistory();
+      setCatalogHistory([]);
+    } catch {
+      /* ignore — history remains visible if clearing failed */
+    }
+  }, []);
 
   // Prune selection when the underlying list changes (after it has loaded).
   useEffect(() => {
@@ -433,7 +459,12 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     return list;
   }, [sourceList, mode, search, sortBy, sortDir, locale]);
 
-  const visible = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
+  // Catalog pages are already paged by the server (up to 200 rows); library
+  // mode keeps its own local page size for very large collections.
+  const visible = useMemo(
+    () => (mode === "catalog" ? filtered : filtered.slice(0, visibleCount)),
+    [mode, filtered, visibleCount],
+  );
   const playableFiltered = useMemo(() => filtered.filter(canPlayTrack), [filtered]);
 
   const activeSelected = mode === "library" ? selected : catalogSelected;
@@ -948,6 +979,31 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
         {/* ── Catalog mode body ── */}
         {mode === "catalog" && (
           <>
+            {catalogTermEmpty && catalogHistory.length > 0 && (
+              <section className="panel mb-3 px-4 py-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[11px] font-medium" style={{ color: "var(--text-dim)" }}>
+                    {t("library.catalog_recent")}
+                  </span>
+                  <button className="link-btn" onClick={handleClearCatalogHistory}>
+                    {t("library.catalog_clear_recent")}
+                  </button>
+                </div>
+                <div className="history-chips">
+                  {catalogHistory.map((item) => (
+                    <button
+                      key={item.term}
+                      className="chip-btn"
+                      title={item.term}
+                      onClick={() => setCatalogQuery(item.term)}
+                    >
+                      {item.term}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {catalogTermEmpty && (
               <div className="panel px-6 py-12 text-center text-[12px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
                 {t("library.catalog_hint")}
@@ -986,15 +1042,31 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
                   {t("library.no_match")}
                 </div>
               ) : (
-                <section className="panel" aria-busy={catalogLoading}>
+                <section className="panel" aria-busy={catalogLoading || catalogLoadingMore}>
                   {visible.map(renderSongRow)}
-                  {visible.length < filtered.length && (
-                    <div className="flex justify-center px-4 py-3" style={{ borderTop: "1px solid var(--panel-border)" }}>
-                      <button className="btn-sm" onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}>
-                        {t("library.load_more")} · {visible.length}/{filtered.length}
+                  <div className="flex items-center justify-center gap-3 px-4 py-3" style={{ borderTop: "1px solid var(--panel-border)" }}>
+                    <span className="text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
+                      {t("library.catalog_shown", { count: visible.length })}
+                    </span>
+                    {catalogHasMore && (
+                      <button
+                        className="btn-sm"
+                        onClick={loadMoreCatalog}
+                        disabled={catalogLoadingMore || catalogLoading}
+                      >
+                        {catalogLoadingMore ? (
+                          <>
+                            <svg className="spin" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+                              <path d="M21 12a9 9 0 11-6.22-8.56" />
+                            </svg>
+                            {t("library.catalog_loading_more")}
+                          </>
+                        ) : (
+                          t("library.catalog_load_more")
+                        )}
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </section>
               )
             )}

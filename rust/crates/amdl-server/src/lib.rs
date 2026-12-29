@@ -18,6 +18,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
+use amdl_core::db::Store;
 use amdl_core::options::DownloadOptions;
 use amdl_core::paths;
 use amdl_core::settings;
@@ -34,15 +35,43 @@ pub struct AppState {
     pub frontend_dir: Option<PathBuf>,
     /// Cached account / library responses shared by the account endpoints.
     pub caches: library::Caches,
+    /// Local SQLite store shared by search, library, and lyrics endpoints.
+    pub db: Arc<Store>,
+}
+
+fn open_default_store() -> Store {
+    // Unit tests must never touch the real user data directory.
+    #[cfg(test)]
+    {
+        Store::open_in_memory().expect("in-memory sqlite store")
+    }
+    #[cfg(not(test))]
+    {
+        let path = paths::data_dir().join(amdl_core::db::DB_FILE_NAME);
+        match Store::open(&path) {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "failed to open SQLite store, using in-memory store");
+                Store::open_in_memory().expect("in-memory sqlite store")
+            }
+        }
+    }
 }
 
 impl AppState {
     pub fn new(executor: Arc<dyn DownloadExecutor>) -> Self {
+        Self::with_store(executor, Arc::new(open_default_store()))
+    }
+
+    /// Build state with an explicit SQLite store (used by tests and embedders
+    /// that need an isolated in-memory database).
+    pub fn with_store(executor: Arc<dyn DownloadExecutor>, db: Arc<Store>) -> Self {
         Self {
             tasks: Arc::new(TaskManager::new(1, executor)),
             api_token: std::env::var("AMDL_API_TOKEN").unwrap_or_default().trim().to_string(),
             frontend_dir: default_frontend_dir(),
             caches: library::Caches::default(),
+            db,
         }
     }
 }
@@ -146,6 +175,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/library/songs", get(library::library_songs))
         .route("/api/library/export", post(library::export_library))
         .route("/api/catalog/search", get(library::catalog_search))
+        .route(
+            "/api/catalog/search/history",
+            get(library::catalog_search_history).delete(library::clear_catalog_search_history),
+        )
         .route("/api/lyrics", get(library::lyrics_for_song))
         .route("/api/playback/prepare", post(playback::prepare_playback))
         .route("/api/playback/audio/{id}", get(playback::playback_audio))
