@@ -71,5 +71,10 @@ debug_admin.py
 test_launcher.py
 start.sh
 
+# ── Rust ────────────────────────────────────────────────────
+rust/target/
+**/*.rs.bk
+*.pdb
+
 # ── WorkBuddy local workspace data ─────────────────────────
 .workbuddy/

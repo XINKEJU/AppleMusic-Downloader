@@ -1,0 +1,68 @@
+//! AMDL core library — download options, settings, enums and helpers.
+//!
+//! This crate is the Rust replacement for `amdl`'s Python core. The download
+//! engine (Apple Music API client, Widevine decryption, muxing) is ported
+//! incrementally; see `docs/rust-rewrite-plan.md` for the module map.
+
+pub mod apple_music;
+pub mod converter;
+pub mod cookies;
+pub mod enums;
+pub mod error;
+pub mod interface;
+pub mod itunes;
+pub mod m3u8;
+pub mod options;
+pub mod paths;
+pub mod settings;
+pub mod task;
+pub mod widevine_cdm;
+pub mod wrapper;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Public API info payload (mirrors `GET /api/info`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ApiInfo {
+    pub api_version: String,
+    pub supported_codecs_song: Vec<ValueLabel>,
+    pub supported_codecs_music_video: Vec<ValueLabel>,
+    pub supported_cover_formats: Vec<ValueLabel>,
+    pub supported_download_modes: Vec<ValueLabel>,
+    pub supported_audio_conversion_formats: Vec<&'static str>,
+    pub supported_video_conversion_formats: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ValueLabel {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
+impl ApiInfo {
+    pub fn current() -> Self {
+        use enums::{
+            CoverFormat, DownloadMode, MusicVideoCodec, SongCodec,
+        };
+        let map = |pairs: Vec<(&'static str, &'static str)>| {
+            pairs
+                .into_iter()
+                .map(|(value, label)| ValueLabel { value, label })
+                .collect()
+        };
+        Self {
+            api_version: VERSION.to_string(),
+            supported_codecs_song: map(SongCodec::ALL.iter().map(|c| (c.as_str(), c.label())).collect()),
+            supported_codecs_music_video: map(
+                MusicVideoCodec::ALL
+                    .iter()
+                    .map(|c| (c.as_str(), c.label()))
+                    .collect(),
+            ),
+            supported_cover_formats: map(CoverFormat::ALL.iter().map(|c| (c.as_str(), c.label())).collect()),
+            supported_download_modes: map(DownloadMode::ALL.iter().map(|c| (c.as_str(), c.label())).collect()),
+            supported_audio_conversion_formats: converter::audio_formats(),
+            supported_video_conversion_formats: converter::video_formats(),
+        }
+    }
+}

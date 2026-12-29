@@ -1,0 +1,19 @@
+[package]
+name = "amdl-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "amdl"
+path = "src/main.rs"
+
+[dependencies]
+amdl-core = { path = "../amdl-core" }
+amdl-server = { path = "../amdl-server" }
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
