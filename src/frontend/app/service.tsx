@@ -606,3 +606,35 @@ export async function fetchLyrics(catalogId: string): Promise<LyricsResponse> {
   }
   return (await res.json()) as LyricsResponse;
 }
+
+// ── 完整播放（服务端播放缓存） ─────────────────────────────────
+
+export interface PreparePlaybackResponse {
+  id: string;
+  /** Relative URL the <audio> element can stream (Range supported). */
+  url: string;
+  /** True when the audio was already prepared (no download this call). */
+  cached: boolean;
+  bytes: number;
+}
+
+/**
+ * Ensure the full, decrypted audio for a catalog song is cached on the
+ * server. The first call may take several seconds; later calls return
+ * immediately with `cached: true`.
+ */
+export async function preparePlayback(
+  id: string,
+  signal?: AbortSignal,
+): Promise<PreparePlaybackResponse> {
+  const res = await fetch(apiUrl("/api/playback/prepare"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+    signal,
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `prepare_${res.status}`));
+  }
+  return (await res.json()) as PreparePlaybackResponse;
+}

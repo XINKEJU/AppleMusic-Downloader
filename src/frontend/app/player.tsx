@@ -10,28 +10,45 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { fetchLyrics, type LibrarySong, type LyricsResponse } from "./service";
+import {
+  apiUrl,
+  fetchLyrics,
+  preparePlayback,
+  type LibrarySong,
+  type LyricsResponse,
+} from "./service";
 import { useI18n } from "./i18n";
 import { useToast } from "./components/Toast";
 
 /**
- * Global preview player.
+ * Global player.
  *
  * The <audio> element lives here (outside the page components) so playback
  * keeps running when the user switches pages, refreshes the library or
- * starts downloads. Track, queue, position, volume and lyrics-panel state are
- * persisted to localStorage so an app/webview reload restores the session.
+ * starts downloads. Full tracks are prepared on demand through the server's
+ * decrypted playback cache (`/api/playback/prepare` -> `/api/playback/audio`),
+ * falling back to the 30-second preview when preparation fails. Track, queue,
+ * position, volume and lyrics-panel state are persisted to localStorage so an
+ * app/webview reload restores the session.
  */
 
 export type PlayerTrack = LibrarySong;
+export type PlaybackSource = "full" | "preview";
 
 const STORAGE_KEY = "amdl_player_v1";
 const MAX_PREVIEW_SECONDS = 30;
+const LYRICS_CACHE_KEY = "amdl_lyrics_v1";
+const LYRICS_CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
+const LYRICS_CACHE_MAX = 80;
 
 interface PlayerContextValue {
   track: PlayerTrack | null;
   queue: PlayerTrack[];
   isPlaying: boolean;
+  /** True while the full track is being downloaded/decrypted for playback. */
+  preparing: boolean;
+  /** Which audio source is loaded; null while nothing is loaded (yet). */
+  source: PlaybackSource | null;
   currentTime: number;
   duration: number;
   volume: number;
@@ -59,8 +76,22 @@ export function usePlayer(): PlayerContextValue {
   return ctx;
 }
 
-function isPlayable(value: PlayerTrack | null | undefined): value is PlayerTrack {
-  return !!value && typeof value.id === "string" && !!value.preview_url;
+/** Catalog song id usable for full-track preparation and lyrics lookup. */
+function catalogIdFor(track: PlayerTrack | null | undefined): string | null {
+  if (!track) return null;
+  const catalogId = track.catalog_id?.trim();
+  if (catalogId && /^\d{1,32}$/.test(catalogId)) return catalogId;
+  const id = track.id?.trim() ?? "";
+  return /^\d{1,32}$/.test(id) ? id : null;
+}
+
+/**
+ * Whether a track can be played at all: either its catalog id (full track via
+ * the playback cache) or a 30-second preview URL is available.
+ */
+export function canPlayTrack(value: PlayerTrack | null | undefined): value is PlayerTrack {
+  if (!value || typeof value.id !== "string") return false;
+  return !!catalogIdFor(value) || !!value.preview_url;
 }
 
 interface PersistedPlayer {
@@ -87,7 +118,7 @@ function uniquePlayable(list: PlayerTrack[]): PlayerTrack[] {
   const seen = new Set<string>();
   const out: PlayerTrack[] = [];
   for (const item of list) {
-    if (!isPlayable(item) || seen.has(item.id)) continue;
+    if (!canPlayTrack(item) || seen.has(item.id)) continue;
     seen.add(item.id);
     out.push(item);
   }
@@ -99,6 +130,48 @@ function fmtTime(seconds: number): string {
   const m = Math.floor(seconds / 60);
   const s = Math.floor(seconds % 60);
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+// ── persistent lyrics cache (localStorage, LRU-capped) ────────────────────
+
+interface PersistedLyricsEntry {
+  ts: number;
+  data: LyricsResponse;
+}
+
+function readLyricsStore(): Record<string, PersistedLyricsEntry> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(LYRICS_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, PersistedLyricsEntry>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readCachedLyrics(id: string): LyricsResponse | null {
+  const entry = readLyricsStore()[id];
+  if (!entry || typeof entry.ts !== "number" || !entry.data) return null;
+  if (Date.now() - entry.ts > LYRICS_CACHE_TTL_MS) return null;
+  return entry.data;
+}
+
+function writeCachedLyrics(id: string, data: LyricsResponse) {
+  // Only positive results are cached: "no lyrics" is often transient.
+  if (!data.has_lyrics) return;
+  if (typeof window === "undefined") return;
+  try {
+    const store = readLyricsStore();
+    store[id] = { ts: Date.now(), data };
+    const kept = Object.entries(store)
+      .sort((a, b) => b[1].ts - a[1].ts)
+      .slice(0, LYRICS_CACHE_MAX);
+    localStorage.setItem(LYRICS_CACHE_KEY, JSON.stringify(Object.fromEntries(kept)));
+  } catch {
+    /* quota exceeded — memory cache still works for this session */
+  }
 }
 
 /** Strip LRC timestamps when only synced lyrics are available. */
@@ -131,15 +204,6 @@ function parseLrc(synced: string): SyncedLine[] {
   return out;
 }
 
-/** Song id usable for lyrics lookup; falls back to a numeric track id. */
-function lyricsIdFor(track: PlayerTrack | null): string | null {
-  if (!track) return null;
-  const catalogId = track.catalog_id?.trim();
-  if (catalogId) return catalogId;
-  const id = track.id?.trim() ?? "";
-  return /^\d{1,32}$/.test(id) ? id : null;
-}
-
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const toast = useToast();
@@ -157,6 +221,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [track, setTrack] = useState<PlayerTrack | null>(null);
   const [queue, setQueue] = useState<PlayerTrack[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [preparing, setPreparing] = useState(false);
+  const [source, setSource] = useState<PlaybackSource | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolumeState] = useState(0.9);
@@ -171,6 +237,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const durationRef = useRef(0);
   const volumeRef = useRef(0.9);
   const lyricsOpenRef = useRef(false);
+  const preparingRef = useRef(false);
+  const sourceRef = useRef<PlaybackSource | null>(null);
+  const prepareAbortRef = useRef<AbortController | null>(null);
+  const playSeqRef = useRef(0);
 
   const persist = useCallback(() => {
     try {
@@ -187,57 +257,122 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const loadIntoAudio = useCallback(
-    (next: PlayerTrack | null, autoplay: boolean) => {
-      const audio = audioRef.current;
-      if (!audio) return;
-      if (!isPlayable(next)) {
-        audio.pause();
-        audio.removeAttribute("src");
-        audio.load();
-        loadedUrlRef.current = "";
+  /** Point the single audio element at `url` (or clear it on null). */
+  const loadUrlIntoAudio = useCallback((url: string | null, autoplay: boolean) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!url) {
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+      loadedUrlRef.current = "";
+      return;
+    }
+    if (loadedUrlRef.current !== url) {
+      loadedUrlRef.current = url;
+      audio.src = url;
+      audio.load();
+    }
+    if (autoplay) {
+      const promise = audio.play();
+      if (promise && typeof promise.catch === "function") {
+        promise.catch(() => setIsPlaying(false));
+      }
+    }
+  }, []);
+
+  /**
+   * Start audio for `next`: prefer the full decrypted track from the playback
+   * cache; while it is being prepared show the "preparing" state; fall back to
+   * the 30-second preview when preparation fails (or no catalog id exists).
+   */
+  const beginPlayback = useCallback(
+    (next: PlayerTrack, autoplay: boolean, startAt = 0, opts?: { silent?: boolean }) => {
+      const seq = ++playSeqRef.current;
+      prepareAbortRef.current?.abort();
+      prepareAbortRef.current = null;
+
+      const startPreview = (reason?: string) => {
+        if (seq !== playSeqRef.current) return;
+        preparingRef.current = false;
+        setPreparing(false);
+        const preview = next.preview_url ?? null;
+        if (preview) {
+          sourceRef.current = "preview";
+          setSource("preview");
+          pendingSeekRef.current = Math.min(startAt, MAX_PREVIEW_SECONDS);
+          loadUrlIntoAudio(preview, autoplay);
+          if (reason && !opts?.silent) {
+            toast.info(t("player.fallback_preview"));
+          }
+        } else {
+          sourceRef.current = null;
+          setSource(null);
+          loadUrlIntoAudio(null, false);
+          if (!opts?.silent) {
+            toast.error(t("player.prepare_failed", { detail: reason ?? "" }));
+          }
+        }
+      };
+
+      const fullId = catalogIdFor(next);
+      if (!fullId) {
+        startPreview();
         return;
       }
-      const url = next.preview_url as string;
-      if (loadedUrlRef.current !== url) {
-        loadedUrlRef.current = url;
-        audio.src = url;
-        audio.load();
-      }
-      if (autoplay) {
-        const promise = audio.play();
-        if (promise && typeof promise.catch === "function") {
-          promise.catch(() => {
-            setIsPlaying(false);
-            toast.error(t("library.preview_unavailable"));
-          });
-        }
-      }
+
+      const ctrl = new AbortController();
+      prepareAbortRef.current = ctrl;
+      preparingRef.current = true;
+      setPreparing(true);
+      sourceRef.current = null;
+      setSource(null);
+      // Stop any previous track immediately rather than letting it play on
+      // while the new full track is being prepared.
+      loadUrlIntoAudio(null, false);
+      setCurrentTime(0);
+      timeRef.current = 0;
+
+      preparePlayback(fullId, ctrl.signal)
+        .then((res) => {
+          if (seq !== playSeqRef.current) return;
+          prepareAbortRef.current = null;
+          preparingRef.current = false;
+          setPreparing(false);
+          sourceRef.current = "full";
+          setSource("full");
+          pendingSeekRef.current = startAt > 0 ? startAt : 0;
+          loadUrlIntoAudio(apiUrl(res.url), autoplay);
+        })
+        .catch((err) => {
+          if (seq !== playSeqRef.current) return;
+          if (err instanceof DOMException && err.name === "AbortError") return;
+          startPreview(err instanceof Error ? err.message : String(err));
+        });
     },
-    [t, toast],
+    [loadUrlIntoAudio, t, toast],
   );
 
   const startTrack = useCallback(
-    (next: PlayerTrack, autoplay: boolean) => {
+    (next: PlayerTrack, autoplay: boolean, startAt = 0, opts?: { silent?: boolean }) => {
       trackRef.current = next;
       setTrack(next);
-      pendingSeekRef.current = 0;
+      pendingSeekRef.current = startAt;
       timeRef.current = 0;
       setCurrentTime(0);
       durationRef.current = 0;
       setDuration(0);
-      setLyrics(null);
       setLyricsError(null);
       setLyricsLoading(false);
-      loadIntoAudio(next, autoplay);
+      beginPlayback(next, autoplay, startAt, opts);
       persist();
     },
-    [loadIntoAudio, persist],
+    [beginPlayback, persist],
   );
 
   const playTrack = useCallback(
     (next: PlayerTrack, list?: PlayerTrack[]) => {
-      if (!isPlayable(next)) {
+      if (!canPlayTrack(next)) {
         toast.info(t("library.preview_unavailable"));
         return;
       }
@@ -252,11 +387,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             setQueue(q);
           }
         }
+        if (preparingRef.current) {
+          persist();
+          return;
+        }
         const audio = audioRef.current;
         if (!audio) return;
         if (audio.paused) {
-          if (loadedUrlRef.current !== next.preview_url) {
-            loadIntoAudio(next, true);
+          if (!loadedUrlRef.current) {
+            beginPlayback(next, true);
           } else {
             const promise = audio.play();
             if (promise && typeof promise.catch === "function") {
@@ -275,42 +414,43 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setQueue(q);
       startTrack(next, true);
     },
-    [loadIntoAudio, persist, startTrack, t, toast],
+    [beginPlayback, persist, startTrack, t, toast],
   );
 
   const toggle = useCallback(() => {
     const audio = audioRef.current;
     const current = trackRef.current;
     if (!audio || !current) return;
+    if (preparingRef.current) return;
     if (audio.paused) {
-      if (loadedUrlRef.current !== current.preview_url) {
-        loadIntoAudio(current, true);
-      } else {
-        const promise = audio.play();
-        if (promise && typeof promise.catch === "function") {
-          promise.catch(() => setIsPlaying(false));
-        }
+      if (!loadedUrlRef.current) {
+        beginPlayback(current, true);
+        return;
+      }
+      const promise = audio.play();
+      if (promise && typeof promise.catch === "function") {
+        promise.catch(() => setIsPlaying(false));
       }
     } else {
       audio.pause();
     }
-  }, [loadIntoAudio]);
+  }, [beginPlayback]);
 
   const stepTrack = useCallback(
     (direction: 1 | -1) => {
       const current = trackRef.current;
-      const list = queueRef.current.filter(isPlayable);
+      const list = queueRef.current.filter(canPlayTrack);
       if (!current || list.length === 0) return;
       const index = list.findIndex((x) => x.id === current.id);
       const next = list[(index + direction + list.length) % list.length];
       if (!next) return;
       if (next.id === current.id) {
-        loadIntoAudio(next, true);
+        beginPlayback(next, true);
       } else {
         startTrack(next, true);
       }
     },
-    [loadIntoAudio, startTrack],
+    [beginPlayback, startTrack],
   );
 
   const next = useCallback(() => stepTrack(1), [stepTrack]);
@@ -318,8 +458,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const seek = useCallback((seconds: number) => {
     const audio = audioRef.current;
-    if (!audio) return;
-    const max = durationRef.current > 0 ? durationRef.current : MAX_PREVIEW_SECONDS;
+    if (!audio || !loadedUrlRef.current) return;
+    const max =
+      durationRef.current > 0
+        ? durationRef.current
+        : sourceRef.current === "preview"
+          ? MAX_PREVIEW_SECONDS
+          : 0;
+    if (max <= 0) return;
     const value = Math.max(0, Math.min(seconds, max));
     try {
       audio.currentTime = value;
@@ -331,6 +477,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const close = useCallback(() => {
+    playSeqRef.current += 1;
+    prepareAbortRef.current?.abort();
+    prepareAbortRef.current = null;
+    preparingRef.current = false;
+    setPreparing(false);
+    sourceRef.current = null;
+    setSource(null);
     const audio = audioRef.current;
     if (audio) {
       audio.pause();
@@ -388,7 +541,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       volumeRef.current = saved.volume;
       setVolumeState(saved.volume);
     }
-    const savedTrack = isPlayable(saved.track) ? saved.track : null;
+    const savedTrack = canPlayTrack(saved.track) ? saved.track : null;
     const savedQueue = Array.isArray(saved.queue)
       ? uniquePlayable(saved.queue.filter((item): item is PlayerTrack => !!item))
       : [];
@@ -402,7 +555,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       : [savedTrack, ...savedQueue];
     const position =
       typeof saved.position === "number" && Number.isFinite(saved.position)
-        ? Math.max(0, Math.min(saved.position, MAX_PREVIEW_SECONDS))
+        ? Math.max(0, saved.position)
         : 0;
     queueRef.current = q;
     trackRef.current = savedTrack;
@@ -411,8 +564,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setQueue(q);
     setTrack(savedTrack);
     setCurrentTime(position);
-    loadIntoAudio(savedTrack, false);
-  }, [loadIntoAudio]);
+    beginPlayback(savedTrack, false, position, { silent: true });
+  }, [beginPlayback]);
 
   // Mirror state into refs + persistence when the structural state changes.
   useEffect(() => {
@@ -436,36 +589,43 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     };
   }, [persist]);
 
-  // ── lyrics (lazy, cached per catalog id) ──
-  const lyricsCatalogId = lyricsIdFor(track);
+  // ── lyrics: prefetched as soon as a track becomes current ──
+  const lyricsCatalogId = catalogIdFor(track);
   useEffect(() => {
-    if (!lyricsOpen) return;
+    setLyricsError(null);
     if (!lyricsCatalogId) {
       // Nothing to look up (e.g. restored session for an unmatched song):
       // close the panel instead of showing a misleading "no lyrics" state.
-      lyricsOpenRef.current = false;
-      setLyricsOpenState(false);
       setLyrics(null);
-      setLyricsError(null);
       setLyricsLoading(false);
-      persist();
+      if (lyricsOpenRef.current) {
+        lyricsOpenRef.current = false;
+        setLyricsOpenState(false);
+        persist();
+      }
       return;
     }
-    const cached = lyricsCacheRef.current.get(lyricsCatalogId);
-    if (cached) {
-      setLyrics(cached);
-      setLyricsError(null);
+    const mem = lyricsCacheRef.current.get(lyricsCatalogId);
+    if (mem) {
+      setLyrics(mem);
+      setLyricsLoading(false);
+      return;
+    }
+    const local = readCachedLyrics(lyricsCatalogId);
+    if (local) {
+      lyricsCacheRef.current.set(lyricsCatalogId, local);
+      setLyrics(local);
       setLyricsLoading(false);
       return;
     }
     let cancelled = false;
     setLyrics(null);
-    setLyricsError(null);
     setLyricsLoading(true);
     fetchLyrics(lyricsCatalogId)
       .then((res) => {
         if (cancelled) return;
         lyricsCacheRef.current.set(lyricsCatalogId, res);
+        writeCachedLyrics(lyricsCatalogId, res);
         setLyrics(res);
       })
       .catch((err) => {
@@ -478,7 +638,41 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [lyricsOpen, lyricsCatalogId, persist]);
+  }, [lyricsCatalogId, persist]);
+
+  // Warm up the next queue item's lyrics after the current one settles, so
+  // opening the drawer on the following track is instant as well.
+  useEffect(() => {
+    if (!track) return;
+    const list = queue.filter(canPlayTrack);
+    if (list.length <= 1) return;
+    const index = list.findIndex((item) => item.id === track.id);
+    if (index < 0) return;
+    const upcoming = list[(index + 1) % list.length];
+    const nextId = catalogIdFor(upcoming);
+    if (!nextId || nextId === lyricsCatalogId || lyricsCacheRef.current.has(nextId)) return;
+    const local = readCachedLyrics(nextId);
+    if (local) {
+      lyricsCacheRef.current.set(nextId, local);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      fetchLyrics(nextId)
+        .then((res) => {
+          if (cancelled) return;
+          lyricsCacheRef.current.set(nextId, res);
+          writeCachedLyrics(nextId, res);
+        })
+        .catch(() => {
+          /* warm-up is best effort */
+        });
+    }, 1200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [track, queue, lyricsCatalogId]);
 
   const syncedLines = useMemo<SyncedLine[]>(
     () => (lyrics?.synced ? parseLrc(lyrics.synced) : []),
@@ -522,6 +716,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       track,
       queue,
       isPlaying,
+      preparing,
+      source,
       currentTime,
       duration,
       volume,
@@ -543,6 +739,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       track,
       queue,
       isPlaying,
+      preparing,
+      source,
       currentTime,
       duration,
       volume,
@@ -604,7 +802,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }}
         onEnded={() => {
           const current = trackRef.current;
-          const list = queueRef.current.filter(isPlayable);
+          const list = queueRef.current.filter(canPlayTrack);
           if (!current || list.length <= 1) {
             setIsPlaying(false);
             return;
@@ -741,8 +939,13 @@ export function PlayerBar() {
   const track = player.track;
   if (!track) return null;
 
-  const total = player.duration > 0 ? player.duration : MAX_PREVIEW_SECONDS;
-  const playableCount = player.queue.filter(isPlayable).length;
+  const total =
+    player.duration > 0
+      ? player.duration
+      : player.source === "preview"
+        ? MAX_PREVIEW_SECONDS
+        : 0;
+  const playableCount = player.queue.filter(canPlayTrack).length;
   const canStep = playableCount > 1;
 
   return (
@@ -766,8 +969,9 @@ export function PlayerBar() {
           {track.title}
         </div>
         <div className="truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
-          {track.artist}
-          {player.isPlaying ? ` · ${t("library.now_playing")}` : ""}
+          {player.preparing
+            ? t("player.preparing")
+            : `${track.artist}${player.isPlaying && player.source === "preview" ? ` · ${t("library.now_playing")}` : ""}`}
         </div>
       </div>
       <button
@@ -785,10 +989,19 @@ export function PlayerBar() {
       <button
         className="icon-btn is-active shrink-0"
         onClick={player.toggle}
-        title={player.isPlaying ? t("library.pause") : t("library.play")}
+        disabled={player.preparing}
+        title={
+          player.preparing
+            ? t("player.preparing")
+            : player.isPlaying
+              ? t("library.pause")
+              : t("library.play")
+        }
         aria-label={player.isPlaying ? t("library.pause") : t("library.play")}
       >
-        {player.isPlaying ? (
+        {player.preparing ? (
+          <span className="spinner" aria-hidden="true" />
+        ) : player.isPlaying ? (
           <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
             <rect x="6" y="4" width="4" height="16" rx="1" />
             <rect x="14" y="4" width="4" height="16" rx="1" />
@@ -818,18 +1031,26 @@ export function PlayerBar() {
         type="range"
         className="progress-range player-dock-range"
         min={0}
-        max={total}
+        max={total > 0 ? total : 1}
         step={0.1}
         value={Math.min(player.currentTime, total)}
         onChange={(e) => player.seek(Number(e.target.value))}
+        disabled={player.preparing || total <= 0}
         aria-label="seek"
       />
       <span className="shrink-0 text-[10px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-        {fmtTime(player.duration || MAX_PREVIEW_SECONDS)}
+        {player.preparing ? "--:--" : fmtTime(total)}
       </span>
-      <span className="badge badge-muted hidden shrink-0 sm:inline-flex">
-        {t("player.preview_badge")}
-      </span>
+      {player.source === "preview" && (
+        <span className="badge badge-muted hidden shrink-0 sm:inline-flex">
+          {t("player.preview_badge")}
+        </span>
+      )}
+      {player.source === "full" && (
+        <span className="badge badge-muted hidden shrink-0 sm:inline-flex">
+          {t("player.full_badge")}
+        </span>
+      )}
       <button
         className={`icon-btn shrink-0 ${player.lyricsOpen ? "is-active" : ""}`}
         onClick={() => player.setLyricsOpen(!player.lyricsOpen)}

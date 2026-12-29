@@ -30,9 +30,13 @@ pub const SESSION_COOKIES_FILE: &str = "apple-cookies.txt";
 /// stall on re-scraping the developer token.
 const ACCOUNT_TTL: Duration = Duration::from_secs(600);
 const LIBRARY_TTL: Duration = Duration::from_secs(1800);
-/// How long an anonymous/cookie-backed catalog client (developer token) is reused.
-const CATALOG_API_TTL: Duration = Duration::from_secs(1800);
+/// How long an anonymous/cookie-backed catalog client (developer token) is
+/// reused. Scraping a fresh developer token takes several seconds, so keep it
+/// for hours: an expired-but-valid client is far cheaper than a rebuild.
+const CATALOG_API_TTL: Duration = Duration::from_secs(6 * 3600);
 const LYRICS_TTL: Duration = Duration::from_secs(3600);
+/// Prepared lyrics on disk survive restarts and app upgrades.
+const LYRICS_DISK_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Storefront used for anonymous catalog calls when no account is signed in.
 const FALLBACK_STOREFRONT: &str = "cn";
 
@@ -312,7 +316,7 @@ fn fallback_storefront(state: &AppState) -> String {
 /// Catalog API for search/lyrics: prefers the signed-in session (so the
 /// storefront matches the account) and falls back to an anonymous client so
 /// browsing the catalog works even before signing in.
-async fn catalog_api(state: &AppState) -> Result<AppleMusicApi, ApiError> {
+pub(crate) async fn catalog_api(state: &AppState) -> Result<AppleMusicApi, ApiError> {
     if let Ok(guard) = state.caches.catalog_api.try_lock() {
         if let Some((ts, api)) = guard.as_ref() {
             if ts.elapsed() < CATALOG_API_TTL {
@@ -339,6 +343,13 @@ async fn catalog_api(state: &AppState) -> Result<AppleMusicApi, ApiError> {
     let mut guard = state.caches.catalog_api.lock().await;
     *guard = Some((Instant::now(), api.clone()));
     Ok(api)
+}
+
+/// Best-effort background warm-up: build the catalog client (developer token)
+/// ahead of the first search/lyrics request so it does not pay the multi-second
+/// scrape cost on the user's critical path.
+pub async fn warm_catalog_api(state: &AppState) {
+    let _ = catalog_api(state).await;
 }
 
 #[derive(Deserialize, Default)]
@@ -384,8 +395,41 @@ fn valid_catalog_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn lyrics_cache_dir() -> PathBuf {
+    paths::data_dir().join("lyrics-cache")
+}
+
+/// Read a previously persisted positive lyrics payload (`None` when missing,
+/// stale or empty).
+fn read_disk_lyrics_in(dir: &std::path::Path, id: &str) -> Option<Value> {
+    let path = dir.join(format!("{id}.json"));
+    let meta = std::fs::metadata(&path).ok()?;
+    let modified = meta.modified().ok()?;
+    if modified.elapsed().ok()? > LYRICS_DISK_TTL {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let payload: Value = serde_json::from_str(&raw).ok()?;
+    if payload.get("has_lyrics").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    Some(payload)
+}
+
+fn write_disk_lyrics_in(dir: &std::path::Path, id: &str, payload: &Value) {
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    if let Ok(raw) = serde_json::to_vec(payload) {
+        let _ = std::fs::write(dir.join(format!("{id}.json")), raw);
+    }
+}
+
 /// GET /api/lyrics?id=<catalogSongId> — lyrics for the player/lyrics panel.
 /// `plain` is stanza text, `synced` is LRC; both `null` when the song has none.
+///
+/// Lookup order: in-memory cache -> on-disk cache -> upstream (lyrics-only
+/// fetch). Positive answers are written back to both caches.
 pub async fn lyrics_for_song(
     State(state): State<AppState>,
     Query(q): Query<LyricsQuery>,
@@ -401,11 +445,18 @@ pub async fn lyrics_for_song(
             }
         }
     }
+    let disk_dir = lyrics_cache_dir();
+    if let Some(payload) = read_disk_lyrics_in(&disk_dir, &id) {
+        if let Ok(mut guard) = state.caches.lyrics.lock() {
+            guard.insert(id, (Instant::now(), payload.clone()));
+        }
+        return Json(payload).into_response();
+    }
     let api = match catalog_api(&state).await {
         Ok(api) => api,
         Err(err) => return declined(upstream_status(&err), &err.to_string()),
     };
-    match api.get_song(&id).await {
+    match api.get_song_lyrics(&id).await {
         Ok(song) => {
             let lyrics = extract_song_lyrics(&song);
             let has_lyrics = !lyrics.is_empty();
@@ -418,6 +469,7 @@ pub async fn lyrics_for_song(
             // Only cache positive answers: an empty payload is usually a
             // transient upstream miss and should not stick for the whole TTL.
             if has_lyrics {
+                write_disk_lyrics_in(&disk_dir, &id, &payload);
                 if let Ok(mut guard) = state.caches.lyrics.lock() {
                     guard.insert(id, (Instant::now(), payload.clone()));
                 }
@@ -687,5 +739,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn disk_lyrics_roundtrip_and_validation() {
+        let dir = std::env::temp_dir().join(format!("amdl-lyrics-{}", uuid::Uuid::new_v4()));
+        assert!(read_disk_lyrics_in(&dir, "123").is_none());
+
+        let positive = json!({"id": "123", "plain": "a", "synced": null, "has_lyrics": true});
+        write_disk_lyrics_in(&dir, "123", &positive);
+        assert_eq!(read_disk_lyrics_in(&dir, "123"), Some(positive));
+
+        // Empty answers are never served from disk.
+        write_disk_lyrics_in(
+            &dir,
+            "456",
+            &json!({"id": "456", "plain": null, "synced": null, "has_lyrics": false}),
+        );
+        assert!(read_disk_lyrics_in(&dir, "456").is_none());
+
+        std::fs::write(dir.join("789.json"), b"not-json").unwrap();
+        assert!(read_disk_lyrics_in(&dir, "789").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

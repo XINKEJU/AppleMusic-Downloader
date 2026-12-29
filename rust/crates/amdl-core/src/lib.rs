@@ -23,6 +23,7 @@ pub mod lyrics;
 pub mod m3u8;
 pub mod options;
 pub mod paths;
+pub mod playback;
 pub mod playlist;
 pub mod settings;
 pub mod tagging;

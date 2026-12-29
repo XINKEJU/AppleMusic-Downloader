@@ -25,6 +25,7 @@ use amdl_core::task::{DownloadExecutor, TaskManager, TaskStatus};
 use amdl_core::{deps, ApiInfo, VERSION};
 
 pub mod library;
+pub mod playback;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -146,6 +147,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/library/export", post(library::export_library))
         .route("/api/catalog/search", get(library::catalog_search))
         .route("/api/lyrics", get(library::lyrics_for_song))
+        .route("/api/playback/prepare", post(playback::prepare_playback))
+        .route("/api/playback/audio/{id}", get(playback::playback_audio))
         .route("/api/dependencies", get(check_dependencies))
         .route("/api/dependencies/download-progress", get(dep_progress))
         .route("/api/system/check-update", get(check_update))
@@ -176,6 +179,10 @@ pub async fn serve_listener(
     // Check (and, on Windows/Linux, auto-download) external binaries in the
     // background, matching the legacy server's startup behaviour.
     deps::ensure_dependencies_async();
+    {
+        let warm = state.clone();
+        tokio::spawn(async move { library::warm_catalog_api(&warm).await; });
+    }
     let app = build_router(state);
     axum::serve(
         listener,
@@ -218,6 +225,10 @@ async fn save_settings(State(state): State<AppState>, Json(payload): Json<Value>
             // Account/library caches are keyed by cookies_path; any settings
             // change may switch the active account, so drop both.
             state.caches.clear();
+            // Re-warm the catalog client in the background so the next
+            // search/lyrics call does not pay the developer-token scrape.
+            let warm = state.clone();
+            tokio::spawn(async move { library::warm_catalog_api(&warm).await; });
             Json(json!({"status": "ok"})).into_response()
         }
         Err(err) => (
@@ -380,6 +391,7 @@ async fn clean_temp() -> Json<Value> {
             }
         }
     }
+    count += amdl_core::playback::clear_cache();
     Json(json!({"message": format!("Cleaned {count} items from temp directory")}))
 }
 

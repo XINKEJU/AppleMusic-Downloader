@@ -957,6 +957,31 @@ fn decrypt_sample_hex(
     reassemble_sample(&data, &plain, &tail, &sample.subsamples)
 }
 
+/// Select the decryption key for each sample description index.
+///
+/// Widevine CENC streams (`aac-web` / `ctrp256`) carry a single `stsd` sample
+/// description and `tfhd` usually omits `sample_description_index` (default
+/// 1), so every sample resolves to `desc_index == 0`. Only the content key
+/// returned by the license server can decrypt them; mapping index 0 to
+/// `DEFAULT_SONG_DECRYPTION_KEY` silently corrupts the whole stream.
+fn build_key_map(
+    use_cenc: bool,
+    use_single_content_key: bool,
+    desc_indices: impl IntoIterator<Item = usize>,
+    track_key: [u8; 16],
+) -> HashMap<usize, [u8; 16]> {
+    let mut keys = HashMap::new();
+    if use_single_content_key || use_cenc {
+        for index in desc_indices {
+            keys.insert(index, track_key);
+        }
+    } else {
+        keys.insert(0usize, DEFAULT_SONG_DECRYPTION_KEY);
+        keys.insert(1usize, track_key);
+    }
+    keys
+}
+
 fn decrypt_track_hex(
     input_path: &str,
     key_hex: &str,
@@ -974,15 +999,12 @@ fn decrypt_track_hex(
     }
     let per_desc = extract_encryption_info_per_stsd(&track.moov_data, &handler_type);
     let track_key = key_bytes(key_hex)?;
-    let mut keys = HashMap::new();
-    if use_single_content_key {
-        for sample in &track.samples {
-            keys.insert(sample.desc_index, track_key);
-        }
-    } else {
-        keys.insert(0usize, DEFAULT_SONG_DECRYPTION_KEY);
-        keys.insert(1usize, track_key);
-    }
+    let keys = build_key_map(
+        use_cenc,
+        use_single_content_key,
+        track.samples.iter().map(|s| s.desc_index),
+        track_key,
+    );
     let mut temp = NamedTempFile::new().map_err(io_err)?;
     let mut written = 0u64;
     for sample in &mut track.samples {
@@ -1608,6 +1630,22 @@ pub fn decrypt_and_mux_wrapper(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cenc_streams_map_every_sample_description_to_content_key() {
+        let track_key = [0x11u8; 16];
+        let keys = build_key_map(true, false, [0usize], track_key);
+        assert_eq!(keys.get(&0), Some(&track_key));
+        assert_eq!(keys.len(), 1);
+    }
+
+    #[test]
+    fn legacy_maps_first_sample_description_to_default_key() {
+        let track_key = [0x11u8; 16];
+        let keys = build_key_map(false, false, [0usize, 1usize], track_key);
+        assert_eq!(keys.get(&0), Some(&DEFAULT_SONG_DECRYPTION_KEY));
+        assert_eq!(keys.get(&1), Some(&track_key));
+    }
 
     #[test]
     fn decrypts_cenc_sample() {

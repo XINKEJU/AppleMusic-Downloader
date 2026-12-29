@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { useToast } from "./Toast";
-import { usePlayer } from "../player";
+import { canPlayTrack, usePlayer } from "../player";
 import {
   ACCOUNT_CHANGED_EVENT,
   DEFAULT_FORM,
@@ -434,7 +434,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   }, [sourceList, mode, search, sortBy, sortDir, locale]);
 
   const visible = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
-  const playableFiltered = useMemo(() => filtered.filter((s) => !!s.preview_url), [filtered]);
+  const playableFiltered = useMemo(() => filtered.filter(canPlayTrack), [filtered]);
 
   const activeSelected = mode === "library" ? selected : catalogSelected;
   const activeSelectedSongs = useMemo(
@@ -476,7 +476,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   // ── playback (global player keeps running across pages/downloads) ──
   const playSong = useCallback(
     (song: LibrarySong) => {
-      if (!song.preview_url) {
+      if (!canPlayTrack(song)) {
         toast.info(t("library.preview_unavailable"));
         return;
       }
@@ -486,7 +486,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   );
 
   const handlePlaySelected = () => {
-    const first = activeSelectedSongs.find((s) => !!s.preview_url);
+    const first = activeSelectedSongs.find(canPlayTrack);
     if (!first) {
       toast.info(t("library.preview_unavailable"));
       return;
@@ -610,8 +610,8 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
         </span>
         <button
           className={`icon-btn shrink-0 ${isCurrent ? "is-active" : ""}`}
-          disabled={!song.preview_url}
-          title={song.preview_url ? (playingThis ? t("library.pause") : t("library.play")) : t("library.preview_unavailable")}
+          disabled={!canPlayTrack(song)}
+          title={canPlayTrack(song) ? (playingThis ? t("library.pause") : t("library.play")) : t("library.preview_unavailable")}
           onClick={() => playSong(song)}
         >
           {playingThis ? (

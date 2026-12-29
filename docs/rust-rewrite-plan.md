@@ -187,3 +187,32 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
   - 曲库缓存：搜索「周杰伦 晴天」得 30 行并写入缓存（约 16.9 KB）；切到「我的资料库」再切回「搜索曲库」，129 ms 内直接显示 30 行、无骨架屏、无 `aria-busy`；整页刷新后仍为 30 行、查询词保留、首行「晴天」。截图核对高亮/弱化与恢复后的抽屉。
   - 恢复兜底：删除 `catalog_id` 但保留数字 `id` 的曲目刷新后歌词抽屉仍打开并加载 56 行；改为 `id="i.UNMATCHED"` 且无 `catalog_id` 刷新后抽屉关闭、`amdl_player_v1.lyricsOpen=false`、歌词按钮禁用。
   - `npm run build` 通过；Rust 无改动（沿用 176 passed / 10 ignored）；重新 `tauri build` 并覆盖安装 `/Applications`。
+
+## 11. 完整曲目播放（方案 A）、歌词加速与 CENC 解密修复（同日第三轮）
+
+- **问题**：登录且订阅有效的账号，播放走 Apple API 的 `previews[0].url`（固定 30 秒未加密 AAC），而下载走 `get_stream_info → HLS → Widevine 解密 → 封装` 得到完整曲目；两者数据源不同导致"能播的只有 30 秒、下载却完整"。另歌词首次加载约 4 秒（每次抓 developer token + 上游 `extend=lyrics,albums` 的重接口）。
+- **方案 A：播放前准备完整音频**（新增 `rust/crates/amdl-core/src/playback.rs`、`rust/crates/amdl-server/src/playback.rs`）：
+  - `POST /api/playback/prepare {id}`：校验 1–32 位纯数字 id 后，复用现有下载管线（HLS → Widevine license → CENC 解密 → 封装）将整首 AAC 写入 `data_dir()/playback-cache/{id}.m4a`；若 `library::catalog_api` 已有登录会话（`media_user_token.is_some()`）则直接复用，避免每次都重建客户端抓 token。响应 `{id, url: "/api/playback/audio/{id}?v=<mtime_ms>", cached, bytes}`。
+  - 码率固定尝试 `[SongCodec::AacWeb, SongCodec::AacHeWeb]`，**不读取用户配置的 `codec_song`**（配置为 `atmos` 时得到 6 声道 EC-3、约 27.8 MB、60 s 后失败）；`format not available` 自动切换下一档；可重试错误（HTTP / 响应体 / 429 / 5xx）重试 1 次、间隔 1 s 并 `tracing::warn!`。
+  - 准备串行化（`tokio::sync::Mutex`）避免并发重复下载；工作目录 `.work-{id}-{uuid}` 无论成败都清理；空文件不算命中。
+  - `GET /api/playback/audio/{id}`：`tower_http::services::ServeFile` 支持 Range（实测 206 + `Content-Range`），`Content-Type` 为 `application/octet-stream` 或空时修正为 `audio/mp4`，供 `<audio>` 拖动进度；`DELETE /api/temp` 一并清空 `playback-cache`。
+  - 前端（`player.tsx`、`service.tsx`）：`PlayerContextValue` 新增 `preparing` 与 `source: "full" | "preview" | null`；`preparePlayback()` 期间显示「正在准备完整音频…」、播放键切换 `.spinner`（`@keyframes amdl-spin`）、进度条禁用且总时长 `--:--`；成功后加载 `/api/playback/audio/{id}?v=…` 并标记「完整播放」；失败回退 `preview_url` 并 toast「完整音频准备失败，已切换为 30 秒试听」，无 `preview_url` 时提示具体错误；`preview` 时标记「试听 30 秒」且进度上限 30 s，副标题仅在试听态追加「正在试听」。abort 旧准备请求（`prepareAbortRef` + `playSeqRef`）与恢复位置 `pendingSeekRef`（完整曲目恢复可超过 30 s）均在重写中处理。
+- **歌词加速**：
+  - 新增轻量 `AppleMusicApi::get_song_lyrics`（`GET /v1/catalog/{sf}/songs/{id}?include=lyrics`），不再拉 `extend=lyrics,albums` 的重响应。
+  - 服务端 `lyrics_for_song` 查询顺序改为 内存缓存（TTL 1 h，仅正结果）→ 磁盘缓存 `data_dir()/lyrics-cache/{id}.json`（TTL 7 天，校验 `has_lyrics`，命中回填内存）→ 上游；`CATALOG_API_TTL` 1800 s → 6 h；服务启动与保存设置后后台 `library::warm_catalog_api` 预热 catalog 客户端。
+  - 前端 localStorage `amdl_lyrics_v1` `{ [id]: {ts, data} }`（TTL 7 天，最多 80 条，仅存正结果，按 `ts` 淘汰）；`lyricsCatalogId` 变化即预取（抽屉未打开也取），当前曲稳定 1.2 s 后预热队列下一首歌词；打开抽屉命中缓存直接渲染。
+  - 实测：首次正歌词 4.03 s → 0.62 s（已预热）；服务重启后磁盘缓存命中 0.002 s；内存缓存 0.0006 s；端到端打开歌词抽屉 22 ms、38 行、无 loading 文案。
+- **关键修复：Widevine CENC 解密用了错误密钥**（`rust/crates/amdl-mux/src/media.rs`）：
+  - 现象：方案 A 首次准备成功写出 `9,279,642` 字节 `.m4a`，但 Chrome 报 `PIPELINE_ERROR_DECODE`（`size=123 is_key_frame=1 encrypted=0`）、`ffmpeg` 大量 `Number of bands (45) exceeds limit (35)` / `Prediction is not allowed in AAC-LC`、`afconvert` 报 `'bada'`；CLI 标准下载产物同样不可解码。
+  - 根因：`aac-web`（`28:ctrp256`）流的初始化分段 `stsd entry_count=1`，首段 `tfhd flags=0x020018` 未带 `sample_description_index`（默认 1），经 `saturating_sub(1)` 后所有样本 `desc_index=0`；而 `decrypt_track_hex` 在 `use_single_content_key=false` 时把索引 0 映射到 `DEFAULT_SONG_DECRYPTION_KEY`、索引 1 才映射 license 返回的 `track_key`，导致整首流从未使用 Widevine 内容密钥。用 `openssl enc -aes-128-ctr` 分别解首样本对照：license key 解出 `21000340681b...`（AAC-LC CPE 起始 `001`，`esds` ASC=`1210`），内置默认 key 解出 `a6e9050055...`（非法语法）。
+  - 修复：抽出纯函数 `build_key_map(use_cenc, use_single_content_key, desc_indices, track_key)`：`use_cenc || use_single_content_key` 时所有样本描述均映射 `track_key`；仅非 CENC 的旧路径保留 `0→DEFAULT / 1→track_key`。新增 2 个单测覆盖两种映射。修复后 CLI 重新下载《晴天》`ffmpeg -v error -i … -f null -` 零错误，`ffprobe` AAC 44.1 kHz 双声道 269.79 s（9,453,859 bytes），`afinfo` 正常识别。
+- **验证**：
+  - `cargo test --workspace`：core 146 passed / 10 ignored、mux 17、server 18、app 6，0 failed；`cargo clippy -p amdl-mux -p amdl-server -p amdl-core --all-targets` 无 error，本轮新增代码零告警；`npm run build` 通过。
+  - 真网端到端（CDP 无头 Chrome 940×660，清空 `playback-cache` 冷启动）：
+    1. 点击《痴心绝对》：先进入 `正在准备完整音频…`（spinner、播放键 disabled、进度条不可拖、`--:--`、无音频 src）→ 切到 `/api/playback/audio/1530519464?v=…`，时长 262 s、`paused=false`、`currentTime=0.31`，徽标「完整播放」；拖到 `121.4 s` 继续播放。
+    2. 歌词：打开抽屉前 `amdl_lyrics_v1` 已预取 `[1530519464, 1783262985]`，打开抽屉 22 ms 出现 38 行且无加载态；下一首《大悲咒》（29:45）时长 1786 s、歌词 169 行；全曲缓存 9.28 MB / 60.0 MB。
+    3. 下一首：`sawPreparing=true`，冷准备《大悲咒》24.7 s 后完整播放（时长 1786 s）。
+    4. 刷新恢复：`paused=true`、`duration=1786`、`srcWaitMs=1`，不自动播放；`position=0.4`。
+    5. 回退：CDP 拦截 `/api/playback/prepare` 返回 502，点击《尘埃》53 ms 内切到 `AudioPreview` 地址，toast「完整音频准备失败，已切换为 30 秒试听」，徽标「试听 30 秒」、进度 0:30、`paused=false`。无 `preview_url` 的《车站 (Live)》则显示准备失败错误提示。
+  - 修复影响面：`amdl download --codec aac-web` 的 CLI 下载产物由此同时恢复可播放（此前该路径同样解出损坏 AAC）。
+- **未闭环 / 取舍**：完整播放首次准备耗时取决于曲目长度与网络（4 分钟曲约 4.6–5 s、30 分钟曲约 25 s），目前仅按 `{id}.m4a` 全量缓存、无容量上限与 LRU 淘汰（可通过「清除缓存」`DELETE /api/temp` 或设置保存清理）；歌词缓存只存正结果，上游偶发缺失时仍会回源。

@@ -310,6 +310,17 @@ impl AppleMusicApi {
         .await
     }
 
+    /// Lyrics-only view of one catalog song (`include=lyrics`, no albums /
+    /// asset URLs). Same response shape as [`Self::get_song`] where lyrics are
+    /// concerned, with a smaller payload and fewer server-side lookups.
+    pub async fn get_song_lyrics(&self, song_id: &str) -> Result<Value, ApiError> {
+        let uri = Self::fill_uri(
+            SONG_URI,
+            &[("storefront", &self.storefront), ("song_id", song_id)],
+        );
+        self.amp_request(&uri, &[("include", "lyrics".into())]).await
+    }
+
     pub async fn get_music_video(&self, music_video_id: &str) -> Result<Value, ApiError> {
         let uri = Self::fill_uri(
             MUSIC_VIDEO_URI,
