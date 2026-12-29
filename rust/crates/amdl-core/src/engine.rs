@@ -2,7 +2,8 @@
 //! [`crate::download::download_song`] / [`crate::download::download_music_video`]
 //! and [`crate::collection`] for albums, playlists and music videos.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,13 +12,16 @@ use futures_util::StreamExt;
 
 use crate::apple_music::AppleMusicApi;
 use crate::collection::{self, MediaKind, TrackRef};
+use crate::converter;
 use crate::download::{
     download_music_video, download_song, DownloadContext, DownloadProgress, DownloadRequest,
     DownloadedSong, MusicVideoRequest,
 };
+use crate::enums::{MusicVideoCodec, SongCodec};
 use crate::error::ApiError;
 use crate::interface::WidevineCdm;
 use crate::options::DownloadOptions;
+use crate::paths;
 use crate::playlist;
 use crate::task::{DownloadExecutor, TaskReporter};
 use crate::template::PlaylistTags;
@@ -43,13 +47,70 @@ pub fn parse_song_id(input: &str) -> Option<String> {
         .map(|info| info.id)
 }
 
+/// Filesystem / permission failures will not heal on retry; retrying three
+/// times only hides the real path and delays the error.
+fn is_fatal_io_error(io: &std::io::Error) -> bool {
+    use std::io::ErrorKind as Kind;
+    if matches!(
+        io.kind(),
+        Kind::PermissionDenied
+            | Kind::NotFound
+            | Kind::AlreadyExists
+            | Kind::InvalidInput
+            | Kind::Unsupported
+            | Kind::OutOfMemory
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // EPERM, ENOENT, EACCES, ENOTDIR, EISDIR, ENOSPC, EROFS
+        matches!(io.raw_os_error(), Some(1 | 2 | 13 | 20 | 21 | 28 | 30))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// Whether a failed attempt is worth retrying (transient network/server
-/// errors). Configuration and payload errors fail immediately.
+/// errors). Configuration, payload and filesystem errors fail immediately.
 fn is_retryable(err: &ApiError) -> bool {
     match err {
-        ApiError::Http(_) | ApiError::Io(_) | ApiError::Response(_) => true,
+        ApiError::Io(io) => !is_fatal_io_error(io),
+        ApiError::Http(_) | ApiError::Response(_) => true,
         ApiError::Status { status, .. } => *status == 429 || *status >= 500,
         _ => false,
+    }
+}
+
+/// Validate the resolved output directory before spending time on auth or HLS.
+fn preflight_output(options: &DownloadOptions, reporter: &TaskReporter) -> Result<PathBuf, String> {
+    let root = options.output_root();
+    reporter.log(format!("output directory: {}", root.display()));
+    paths::ensure_writable_dir(&root).map_err(|err| {
+        format!(
+            "output directory \"{}\" is not writable ({err}); set output_path in settings.json to an absolute writable directory or pass --output <dir>",
+            root.display()
+        )
+    })?;
+    Ok(root)
+}
+
+/// Codec candidate for one download attempt (songs and music videos have
+/// different fallback chains).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrackCodec {
+    Song(SongCodec),
+    MusicVideo(MusicVideoCodec),
+}
+
+impl TrackCodec {
+    fn as_str(&self) -> &'static str {
+        match self {
+            TrackCodec::Song(codec) => codec.as_str(),
+            TrackCodec::MusicVideo(codec) => codec.as_str(),
+        }
     }
 }
 
@@ -59,6 +120,7 @@ async fn download_track_once(
     track: &TrackRef,
     options: &DownloadOptions,
     reporter: &TaskReporter,
+    codec: Option<TrackCodec>,
 ) -> Result<DownloadedSong, ApiError> {
     let progress_reporter = reporter.clone();
     let progress_cb = move |p: DownloadProgress| {
@@ -76,8 +138,12 @@ async fn download_track_once(
     };
     match track.kind {
         MediaKind::Song => {
+            let song_codec = match codec {
+                Some(TrackCodec::Song(c)) => c,
+                _ => options.codec_song,
+            };
             let request = DownloadRequest {
-                codec: options.codec_song,
+                codec: song_codec,
                 options,
                 is_library: track.is_library,
                 playlist: track.playlist.as_ref(),
@@ -85,8 +151,12 @@ async fn download_track_once(
             download_song(api, ctx, &track.id, &request, progress_cb).await
         }
         MediaKind::MusicVideo => {
+            let video_codec = match codec {
+                Some(TrackCodec::MusicVideo(c)) => c,
+                _ => options.codec_music_video,
+            };
             let request = MusicVideoRequest {
-                codec: options.codec_music_video,
+                codec: video_codec,
                 options,
                 is_library: track.is_library,
                 playlist: track.playlist.as_ref(),
@@ -100,6 +170,35 @@ async fn download_track_once(
     }
 }
 
+/// Fallback chain used by the Python downloader (`core_downloader.py`):
+/// prefer the requested codec, then fall back to the two web AAC flavours when
+/// the track does not offer the requested master.
+fn song_codec_priority(primary: SongCodec) -> Vec<SongCodec> {
+    let mut priority = vec![primary];
+    for fallback in [SongCodec::AacWeb, SongCodec::AacHeWeb] {
+        if !priority.contains(&fallback) {
+            priority.push(fallback);
+        }
+    }
+    priority
+}
+
+fn is_format_unavailable(err: &ApiError) -> bool {
+    matches!(err, ApiError::NotFound(msg) if msg.contains("format not available"))
+}
+
+/// Music-video codec fallback chain (gamdl parity): requested codec first,
+/// then H.265, then H.264, de-duplicated.
+fn music_video_codec_priority(primary: MusicVideoCodec) -> Vec<MusicVideoCodec> {
+    let mut priority = vec![primary];
+    for fallback in [MusicVideoCodec::H265, MusicVideoCodec::H264] {
+        if !priority.contains(&fallback) {
+            priority.push(fallback);
+        }
+    }
+    priority
+}
+
 async fn download_track_with_retry(
     api: &AppleMusicApi,
     ctx: &DownloadContext,
@@ -107,15 +206,38 @@ async fn download_track_with_retry(
     options: &DownloadOptions,
     reporter: &TaskReporter,
 ) -> Result<Option<DownloadedSong>, ApiError> {
+    let candidates: Vec<Option<TrackCodec>> = match track.kind {
+        MediaKind::Song => song_codec_priority(options.codec_song)
+            .into_iter()
+            .map(|c| Some(TrackCodec::Song(c)))
+            .collect(),
+        MediaKind::MusicVideo => music_video_codec_priority(options.codec_music_video)
+            .into_iter()
+            .map(|c| Some(TrackCodec::MusicVideo(c)))
+            .collect(),
+        _ => vec![None],
+    };
+    let mut codec_index = 0usize;
     let mut attempt = 0u32;
     loop {
         if reporter.is_cancelled() {
             return Ok(None);
         }
         attempt += 1;
-        match download_track_once(api, ctx, track, options, reporter).await {
+        let codec = candidates[codec_index];
+        match download_track_once(api, ctx, track, options, reporter, codec).await {
             Ok(song) => return Ok(Some(song)),
             Err(err) => {
+                if codec_index + 1 < candidates.len() && is_format_unavailable(&err) {
+                    reporter.log(format!(
+                        "codec {} unavailable for \"{}\", trying {}",
+                        codec.unwrap().as_str(),
+                        track.title(),
+                        candidates[codec_index + 1].unwrap().as_str()
+                    ));
+                    codec_index += 1;
+                    continue;
+                }
                 if attempt < MAX_ATTEMPTS && is_retryable(&err) && !reporter.is_cancelled() {
                     reporter.log(format!(
                         "Attempt {attempt}/{MAX_ATTEMPTS} failed for \"{}\": {}",
@@ -155,6 +277,7 @@ impl DownloadExecutor for NativeExecutor {
             options.codec_song.as_str(),
             options.codec_music_video.as_str()
         ));
+        preflight_output(&options, &reporter)?;
 
         let api = Arc::new(
             AppleMusicApi::create_from_netscape_cookies(
@@ -181,8 +304,11 @@ impl DownloadExecutor for NativeExecutor {
                 Some(Arc::new(cdm) as Arc<WvdCdm>)
             }
             _ => {
-                reporter.log("no wvd_path configured: only DRM-free streams can be downloaded");
-                None
+                // Match gamdl: bundled Android Studio Virtual Device when no
+                // user-supplied .wvd is configured.
+                let cdm = WvdCdm::default_device().map_err(|e| e.to_string())?;
+                reporter.log("no wvd_path configured: using bundled Widevine test device");
+                Some(Arc::new(cdm) as Arc<WvdCdm>)
             }
         };
         let options = Arc::new(options);
@@ -235,6 +361,8 @@ impl DownloadExecutor for NativeExecutor {
             let batch_failed = Arc::new(AtomicUsize::new(0));
             let playlist_entries: Arc<Mutex<Vec<(u32, PathBuf)>>> =
                 Arc::new(Mutex::new(Vec::new()));
+            let downloaded_files: Arc<Mutex<Vec<PathBuf>>> =
+                Arc::new(Mutex::new(Vec::new()));
             let playlist_tags: Option<PlaylistTags> =
                 tracks.iter().find_map(|track| track.playlist.clone());
 
@@ -250,6 +378,7 @@ impl DownloadExecutor for NativeExecutor {
                     let batch_downloaded = Arc::clone(&batch_downloaded);
                     let batch_failed = Arc::clone(&batch_failed);
                     let playlist_entries = Arc::clone(&playlist_entries);
+                    let downloaded_files = Arc::clone(&downloaded_files);
                     async move {
                         if reporter.is_cancelled() {
                             return;
@@ -288,6 +417,11 @@ impl DownloadExecutor for NativeExecutor {
                                     song.bytes,
                                     song.path.display()
                                 ));
+                                if !song.lyrics_only {
+                                    if let Ok(mut files) = downloaded_files.lock() {
+                                        files.push(song.path.clone());
+                                    }
+                                }
                                 if let Some(playlist_tags) = track.playlist.as_ref() {
                                     if options.save_playlist && !song.lyrics_only {
                                         if let Ok(mut entries) = playlist_entries.lock() {
@@ -332,6 +466,51 @@ impl DownloadExecutor for NativeExecutor {
             downloaded += batch_downloaded.load(Ordering::SeqCst);
             failed += batch_failed.load(Ordering::SeqCst);
 
+            // ── format conversion ──────────────────────────────
+            let files = downloaded_files
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default();
+            let wants_conversion = !options.synced_lyrics_only
+                && (options.audio_format.is_some() || options.video_format.is_some());
+            if wants_conversion && !files.is_empty() && !reporter.is_cancelled() {
+                let ffmpeg = converter::resolve_safe_ffmpeg(Some(options.ffmpeg_path.as_str()));
+                if ffmpeg.is_none() {
+                    reporter.log(
+                        "    Error: FFmpeg not available or disallowed; conversion skipped",
+                    );
+                    failed += files.len();
+                } else {
+                    reporter.log("Converting…");
+                    let log_reporter = reporter.clone();
+                    let log = move |message: String| log_reporter.log(message);
+                    let cancel_reporter = reporter.clone();
+                    let cancel: &converter::CancelFn<'_> =
+                        &move || cancel_reporter.is_cancelled();
+                    let outcome = converter::convert_file_list(
+                        &files,
+                        options.audio_format.as_deref(),
+                        options.video_format.as_deref(),
+                        ffmpeg.as_deref(),
+                        &log,
+                        cancel,
+                    )
+                    .await;
+                    if !reporter.is_cancelled() {
+                        failed += outcome.failed.len();
+                        let replacements: HashMap<PathBuf, PathBuf> =
+                            outcome.replacements.into_iter().collect();
+                        if let Ok(mut entries) = playlist_entries.lock() {
+                            for (_, path) in entries.iter_mut() {
+                                if let Some(new_path) = replacements.get(path) {
+                                    *path = new_path.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if options.save_playlist && !reporter.is_cancelled() {
                 if let Some(tags) = playlist_tags.as_ref() {
                     let entries = playlist_entries
@@ -340,7 +519,7 @@ impl DownloadExecutor for NativeExecutor {
                         .unwrap_or_default();
                     if !entries.is_empty() {
                         let playlist_path = crate::template::playlist_file_path(
-                            Path::new(&options.output_path),
+                            &options.output_root(),
                             tags,
                             &options,
                         );
@@ -434,6 +613,76 @@ mod tests {
         }));
         assert!(!is_retryable(&ApiError::Invalid("config".into())));
         assert!(!is_retryable(&ApiError::NotFound("x".into())));
+        // EROFS / EACCES / ENOENT are filesystem failures that will not heal.
+        for code in [1, 2, 13, 20, 21, 28, 30] {
+            assert!(
+                !is_retryable(&ApiError::Io(std::io::Error::from_raw_os_error(code))),
+                "errno {code} must not be retried"
+            );
+        }
+        assert!(is_retryable(&ApiError::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "timeout"
+        ))));
+    }
+
+    #[test]
+    fn song_codec_priority_matches_python_fallback() {
+        assert_eq!(
+            song_codec_priority(SongCodec::Atmos),
+            vec![SongCodec::Atmos, SongCodec::AacWeb, SongCodec::AacHeWeb]
+        );
+        assert_eq!(
+            song_codec_priority(SongCodec::AacWeb),
+            vec![SongCodec::AacWeb, SongCodec::AacHeWeb]
+        );
+        assert_eq!(
+            song_codec_priority(SongCodec::Alac),
+            vec![SongCodec::Alac, SongCodec::AacWeb, SongCodec::AacHeWeb]
+        );
+    }
+
+    #[test]
+    fn music_video_codec_priority_matches_python_fallback() {
+        assert_eq!(
+            music_video_codec_priority(MusicVideoCodec::H265),
+            vec![MusicVideoCodec::H265, MusicVideoCodec::H264]
+        );
+        assert_eq!(
+            music_video_codec_priority(MusicVideoCodec::H264),
+            vec![MusicVideoCodec::H264, MusicVideoCodec::H265]
+        );
+        let track = TrackCodec::MusicVideo(MusicVideoCodec::H265);
+        assert_eq!(track.as_str(), "h265");
+    }
+
+    #[test]
+    fn preflight_reports_writable_directory_and_rejects_read_only_absolute_path() {
+        let dir = std::env::temp_dir().join(format!("amdl-preflight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let opts = DownloadOptions {
+            output_path: dir.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        let reporter = TaskReporter::detached("preflight-ok");
+        assert_eq!(preflight_output(&opts, &reporter).unwrap(), dir);
+        assert!(reporter
+            .logs()
+            .iter()
+            .any(|line| line.starts_with("output directory: ")));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        #[cfg(unix)]
+        {
+            let bad = DownloadOptions {
+                output_path: "/amdl-readonly-probe-should-not-exist".into(),
+                ..Default::default()
+            };
+            let err = preflight_output(&bad, &TaskReporter::detached("preflight-bad"))
+                .unwrap_err();
+            assert!(err.contains("not writable"), "{err}");
+            assert!(err.contains("output_path"), "{err}");
+        }
     }
 
     #[tokio::test]

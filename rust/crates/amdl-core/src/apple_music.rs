@@ -420,6 +420,24 @@ impl AppleMusicApi {
         .await
     }
 
+    /// One page of the user's library songs. `offset` is supported by the
+    /// `/v1/me/library/songs` endpoint (Apple's own `next` links use it).
+    pub async fn get_library_songs_page(
+        &self,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Value, ApiError> {
+        self.amp_request(
+            LIBRARY_SONGS_URI,
+            &[
+                ("limit", limit.to_string()),
+                ("offset", offset.to_string()),
+                ("include", "catalog".into()),
+            ],
+        )
+        .await
+    }
+
     pub async fn get_library_music_videos(&self, limit: u32) -> Result<Value, ApiError> {
         self.amp_request(
             LIBRARY_MUSIC_VIDEOS_URI,

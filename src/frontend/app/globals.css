@@ -335,3 +335,426 @@ textarea:focus-visible {
     transform: none;
   }
 }
+/* ══════════════════════════════════════════════════════════════
+   v3 UI layer — compact layout, panels, library rows, player
+   ══════════════════════════════════════════════════════════════ */
+
+:root {
+  --accent: #ef4444;
+  --accent-hover: #dc2626;
+  --accent-soft: rgba(239, 68, 68, 0.10);
+  --success: #22c55e;
+  --success-soft: rgba(34, 197, 94, 0.12);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --panel-bg: rgba(255, 255, 255, 0.032);
+  --panel-border: rgba(255, 255, 255, 0.06);
+  --panel-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 12px 32px -18px rgba(0, 0, 0, 0.6);
+  --row-hover: rgba(255, 255, 255, 0.04);
+  --row-active: rgba(239, 68, 68, 0.08);
+  --control-bg: rgba(255, 255, 255, 0.055);
+  --glow: rgba(239, 68, 68, 0.07);
+}
+
+[data-theme="light"] {
+  --panel-bg: rgba(255, 255, 255, 0.72);
+  --panel-border: rgba(0, 0, 0, 0.06);
+  --panel-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 14px 34px -22px rgba(0, 0, 0, 0.18);
+  --row-hover: rgba(0, 0, 0, 0.035);
+  --row-active: rgba(239, 68, 68, 0.07);
+  --control-bg: rgba(0, 0, 0, 0.04);
+  --glow: rgba(239, 68, 68, 0.06);
+}
+
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--text-muted);
+  background: transparent;
+  cursor: pointer;
+  position: relative;
+  transition: background 0.15s var(--ease-spring), border-color 0.15s var(--ease-spring);
+}
+input[type="checkbox"]:hover {
+  border-color: var(--text-dim);
+}
+input[type="checkbox"]:checked,
+input[type="checkbox"]:indeterminate {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+}
+input[type="checkbox"]:indeterminate::after {
+  content: "";
+  position: absolute;
+  left: 2.5px;
+  top: 5px;
+  width: 7px;
+  height: 1.6px;
+  border-radius: 1px;
+  background: #fff;
+}
+
+/* Main content surface with a faint accent glow from the top edge. */
+.content-surface {
+  background:
+    radial-gradient(900px 320px at 50% -140px, var(--glow), transparent 70%),
+    transparent;
+}
+
+/* Frosted, slightly elevated container used for every major block. */
+.panel {
+  border-radius: 14px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg);
+  box-shadow: var(--panel-shadow);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  overflow: hidden;
+  transition: border-color 0.25s var(--ease-spring);
+}
+
+.panel-divider {
+  height: 1px;
+  background: var(--panel-border);
+}
+
+/* Small uppercase section label (e.g. "账号与输出"). */
+.eyebrow {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+/* Field caption above inputs. */
+.field-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+.field-label-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+
+.page-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.page-title {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--text-heading);
+}
+
+.page-subtitle {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+/* Square icon-only button used for row actions and toolbars. */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.16s var(--ease-spring), color 0.16s var(--ease-spring),
+    border-color 0.16s var(--ease-spring), transform 0.12s var(--ease-spring-snappy);
+}
+.icon-btn:hover {
+  background: var(--control-bg);
+  color: var(--text-body);
+}
+.icon-btn:active {
+  transform: scale(0.94);
+}
+.icon-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+.icon-btn.is-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* Two/three-option segmented control (theme, language). */
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--panel-border);
+  background: var(--control-bg);
+}
+.segmented > button {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: all 0.18s var(--ease-spring);
+}
+.segmented > button[data-active="true"] {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 1px 4px rgba(239, 68, 68, 0.3);
+}
+.segmented > button:not([data-active="true"]):hover {
+  color: var(--text-body);
+}
+
+/* Pill badge. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 550;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.badge-success { background: var(--success-soft); color: var(--success); }
+.badge-warn { background: var(--warn-soft); color: var(--warn); }
+.badge-muted { background: var(--control-bg); color: var(--text-dim); }
+.badge-accent { background: var(--accent-soft); color: var(--accent); }
+
+/* Subtle text button. */
+.link-btn {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: color 0.16s var(--ease-spring);
+  background: none;
+  border: none;
+  padding: 0;
+}
+.link-btn:hover {
+  color: var(--accent);
+}
+
+/* Library list rows. */
+.song-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  transition: background 0.15s var(--ease-spring);
+}
+.song-row:hover {
+  background: var(--row-hover);
+}
+.song-row[data-current="true"] {
+  background: var(--row-active);
+}
+.song-row + .song-row {
+  border-top: 1px solid var(--panel-border);
+}
+
+.art-thumb {
+  position: relative;
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--control-bg);
+  border: 1px solid var(--panel-border);
+}
+
+/* Animated equalizer shown on the currently previewing row. */
+.equalizer {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 10px;
+}
+.equalizer > span {
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  animation: eq-bounce 0.9s ease-in-out infinite;
+}
+.equalizer > span:nth-child(2) { animation-delay: 0.15s; }
+.equalizer > span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes eq-bounce {
+  0%, 100% { height: 3px; }
+  50% { height: 10px; }
+}
+
+/* Bottom preview player. */
+.player-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg);
+  box-shadow: var(--panel-shadow);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  animation: fade-in-up 0.25s var(--ease-spring) both;
+}
+
+input[type="range"].progress-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--control-bg);
+  outline: none;
+  cursor: pointer;
+}
+.player-bar input[type="range"].progress-range {
+  width: 120px;
+  flex: 0 0 120px;
+}
+input[type="range"].progress-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* Thin scrollbar for lists inside cards. */
+.thin-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 4px;
+}
+
+/* Search input with leading icon. */
+.search-box {
+  position: relative;
+  flex: 1 1 150px;
+  min-width: 150px;
+}
+.search-box > svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.search-box > input {
+  padding-left: 30px;
+  border-radius: 9px;
+  height: 32px;
+  font-size: 12px;
+}
+/* Unlayered `.input { width: 100% }` would otherwise win over w-[128px]. */
+.sort-select {
+  width: 128px;
+  flex: 0 0 128px;
+  height: 32px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* Small solid/outline action buttons used in toolbars. */
+.btn-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.16s var(--ease-spring);
+  border: 1px solid var(--panel-border);
+  background: var(--control-bg);
+  color: var(--text-body);
+}
+.btn-sm:hover:not(:disabled) {
+  border-color: var(--text-muted);
+  background: var(--row-hover);
+}
+.btn-sm:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.btn-sm:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.btn-sm.is-primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+.btn-sm.is-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: transparent;
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Sidebar account chip. */
+.account-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  background: var(--control-bg);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.18s var(--ease-spring), background 0.18s var(--ease-spring);
+}
+.account-chip:hover {
+  border-color: var(--text-muted);
+}

@@ -3,6 +3,10 @@
 //! The trait layer lives in [`crate::interface`]; this module is the only
 //! place that depends on a real device certificate. Keep it isolated so the
 //! rest of the pipeline stays testable without a `.wvd`.
+//!
+//! When no `wvd_path` is configured, [`WvdCdm::default_device`] uses the same
+//! bundled Android Studio Virtual Device as gamdl 3.9.1 (`interface/wvd.py`),
+//! so the Rust port matches the Python downloader out of the box.
 
 use std::path::Path;
 
@@ -34,6 +38,11 @@ impl WvdCdm {
         Ok(Self {
             cdm: Cdm::new(device),
         })
+    }
+
+    /// Load the bundled Widevine L3 test device (gamdl's default `WVD`).
+    pub fn default_device() -> Result<Self, ApiError> {
+        Self::from_wvd_bytes(include_bytes!("default.wvd"))
     }
 }
 
@@ -161,6 +170,11 @@ mod tests {
     fn rejects_non_wvd_device_bytes() {
         let err = WvdCdm::from_wvd_bytes(b"not-a-device").err().unwrap();
         assert!(err.to_string().contains("invalid .wvd device"));
+    }
+
+    #[test]
+    fn bundled_default_device_loads() {
+        assert!(WvdCdm::default_device().is_ok());
     }
 
     #[tokio::test]

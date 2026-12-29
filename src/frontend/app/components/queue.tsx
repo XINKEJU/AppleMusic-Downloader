@@ -29,18 +29,23 @@ export default function Queue() {
 
   if (tasks.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto">
+      <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto content-surface">
         <div
-          className="flex h-16 w-16 items-center justify-center rounded-2xl"
+          className="flex h-14 w-14 items-center justify-center rounded-2xl"
           style={{
-            background: "var(--card-bg)",
-            border: "1px solid var(--card-border)",
+            background: "var(--panel-bg)",
+            border: "1px solid var(--panel-border)",
+            boxShadow: "var(--panel-shadow)",
             animation: "spring-in 0.5s var(--ease-spring-bounce) both",
           }}
         >
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-muted)" }}>
-            <line x1="3" y1="12" x2="21" y2="12" />
-            <line x1="12" y1="3" x2="12" y2="21" />
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-muted)" }}>
+            <line x1="8" y1="6" x2="21" y2="6" />
+            <line x1="8" y1="12" x2="21" y2="12" />
+            <line x1="8" y1="18" x2="21" y2="18" />
+            <line x1="3" y1="6" x2="3.01" y2="6" />
+            <line x1="3" y1="12" x2="3.01" y2="12" />
+            <line x1="3" y1="18" x2="3.01" y2="18" />
           </svg>
         </div>
         <p className="mt-4 text-[12px]" style={{ color: "var(--text-muted)", animation: "fade-in-up 0.4s var(--ease-spring) 0.1s both" }}>{t("queue.empty")}</p>
@@ -49,13 +54,14 @@ export default function Queue() {
   }
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto scroll-edge-top">
-      <div className="mx-auto w-full max-w-[640px] px-6 py-6">
+    <div className="flex flex-1 flex-col overflow-y-auto content-surface">
+      <div className="mx-auto w-full max-w-[680px] px-6 py-6">
         {/* Header */}
-        <div className="mb-5 flex items-center justify-between">
+        <div className="page-header mb-4">
           <div>
-            <h2 className="text-[15px] font-semibold tracking-[-0.01em]" style={{ color: "var(--text-heading)" }}>{t("queue.title")}</h2>
-            <p className="mt-0.5 text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+            <div className="eyebrow mb-1.5">AMDL</div>
+            <h2 className="page-title">{t("queue.title")}</h2>
+            <p className="page-subtitle">
               {t("queue.count", { count: tasks.length })}
             </p>
           </div>
@@ -242,7 +248,7 @@ function TaskRow({
           fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
           className="shrink-0"
           style={{
-            color: "rgba(255,255,255,0.25)",
+            color: "var(--text-muted)",
             transition: "transform 0.35s var(--ease-spring-bounce)",
             transform: expanded ? "rotate(180deg)" : "rotate(0deg)",
           }}

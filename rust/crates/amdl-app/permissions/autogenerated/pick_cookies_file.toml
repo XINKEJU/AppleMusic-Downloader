@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pick-cookies-file"
+description = "Enables the pick_cookies_file command without any pre-configured scope."
+commands.allow = ["pick_cookies_file"]
+
+[[permission]]
+identifier = "deny-pick-cookies-file"
+description = "Denies the pick_cookies_file command without any pre-configured scope."
+commands.deny = ["pick_cookies_file"]

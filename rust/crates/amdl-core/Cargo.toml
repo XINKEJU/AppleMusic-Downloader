@@ -22,3 +22,9 @@ futures-util.workspace = true
 aes = "0.8"
 cbc = { version = "0.1", features = ["block-padding"] }
 quick-xml = "0.43.0"
+tracing.workspace = true
+sha2.workspace = true
+flate2.workspace = true
+tar.workspace = true
+lzma-rs.workspace = true
+zip.workspace = true

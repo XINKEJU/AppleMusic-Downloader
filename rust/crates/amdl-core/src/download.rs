@@ -237,8 +237,8 @@ where
     };
     tags.lyrics = lyrics.as_ref().and_then(|l| l.unsynced.clone());
 
-    let output_root = Path::new(&options.output_path);
-    let final_path = template::final_path(output_root, &tags, req.playlist, options);
+    let output_root = options.output_root();
+    let final_path = template::final_path(&output_root, &tags, req.playlist, options);
     if let Some(parent) = final_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -548,9 +548,9 @@ where
         _ => (".m4v", true),
     };
 
-    let output_root = Path::new(&options.output_path);
+    let output_root = options.output_root();
     let final_path =
-        template::final_path_with_ext(output_root, &tags, req.playlist, options, file_ext);
+        template::final_path_with_ext(&output_root, &tags, req.playlist, options, file_ext);
     if let Some(parent) = final_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }

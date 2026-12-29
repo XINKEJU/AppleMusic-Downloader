@@ -394,3 +394,179 @@ export function useCheckUpdate() {
 
   return { updateInfo, checking, check };
 }
+// ── Tauri 桌面桥接 ────────────────────────────────────────────
+
+interface TauriInternals {
+  invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+}
+
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__?: TauriInternals;
+  }
+}
+
+export function isTauri(): boolean {
+  return typeof window !== "undefined" && !!window.__TAURI_INTERNALS__?.invoke;
+}
+
+export async function tauriInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  const internals = typeof window !== "undefined" ? window.__TAURI_INTERNALS__ : undefined;
+  if (!internals?.invoke) throw new Error("NOT_TAURI");
+  return internals.invoke<T>(cmd, args);
+}
+
+/** 调用原生文件选择器；浏览器模式返回 null。 */
+export async function pickNativePath(
+  cmd: "pick_cookies_file" | "pick_wvd_file" | "pick_output_dir",
+): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    return (await tauriInvoke<string | null>(cmd)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export const ACCOUNT_CHANGED_EVENT = "amdl-account-changed";
+
+export function announceAccountChange(cookiesPath?: string): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(ACCOUNT_CHANGED_EVENT, { detail: { cookies_path: cookiesPath } }));
+}
+
+// ── Apple ID 账号状态 ─────────────────────────────────────────
+
+export interface AccountStatus {
+  logged_in: boolean;
+  storefront?: string;
+  subscription_active?: boolean;
+  cookies_path?: string;
+  reason?: string;
+  detail?: string;
+}
+
+export async function fetchAccount(): Promise<AccountStatus> {
+  try {
+    const res = await fetch(apiUrl("/api/account"));
+    if (!res.ok) throw new Error(String(res.status));
+    return (await res.json()) as AccountStatus;
+  } catch {
+    return { logged_in: false, reason: "backend_unreachable" };
+  }
+}
+
+export async function loginWithAppleId(): Promise<{ cookies_path: string; cookie_count: number } | null> {
+  if (!isTauri()) return null;
+  const result = await tauriInvoke<{ cookies_path: string; cookie_count: number }>("apple_login");
+  announceAccountChange(result.cookies_path);
+  return result;
+}
+
+export async function logoutAppleId(): Promise<void> {
+  if (isTauri()) {
+    try {
+      await tauriInvoke("apple_logout");
+    } catch {
+      /* 仍继续清理后端会话 */
+    }
+  }
+  try {
+    await fetch(apiUrl("/api/account/logout"), { method: "POST" });
+  } catch {
+    /* ignore */
+  }
+  announceAccountChange("");
+}
+
+const STOREFRONT_NAMES: Record<string, { zh: string; en: string }> = {
+  cn: { zh: "中国大陆", en: "China mainland" },
+  hk: { zh: "中国香港", en: "Hong Kong, China" },
+  mo: { zh: "中国澳门", en: "Macao, China" },
+  tw: { zh: "中国台湾", en: "Taiwan, China" },
+  us: { zh: "美国", en: "United States" },
+  jp: { zh: "日本", en: "Japan" },
+  sg: { zh: "新加坡", en: "Singapore" },
+  gb: { zh: "英国", en: "United Kingdom" },
+  de: { zh: "德国", en: "Germany" },
+  fr: { zh: "法国", en: "France" },
+  kr: { zh: "韩国", en: "South Korea" },
+};
+
+export function storefrontName(code: string | undefined, locale: string): string {
+  if (!code) return "";
+  const entry = STOREFRONT_NAMES[code.toLowerCase()];
+  if (!entry) return code.toUpperCase();
+  return locale === "zh" ? entry.zh : entry.en;
+}
+
+// ── 资料库 ────────────────────────────────────────────────────
+
+export interface LibrarySong {
+  id: string;
+  catalog_id: string | null;
+  title: string;
+  artist: string;
+  album: string;
+  duration_ms: number;
+  artwork_url: string | null;
+  preview_url: string | null;
+  url: string | null;
+  has_lyrics: boolean;
+}
+
+export interface LibraryResponse {
+  songs: LibrarySong[];
+  total: number;
+  storefront: string;
+  cached: boolean;
+}
+
+async function readErrorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const body = await res.json();
+    if (typeof body?.detail === "string" && body.detail) return body.detail;
+  } catch {
+    /* ignore */
+  }
+  return fallback;
+}
+
+export async function fetchLibrary(refresh = false): Promise<LibraryResponse> {
+  const res = await fetch(apiUrl(`/api/library/songs${refresh ? "?refresh=true" : ""}`));
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `library_${res.status}`));
+  }
+  return (await res.json()) as LibraryResponse;
+}
+
+export interface ExportResponse {
+  path: string;
+  count: number;
+  bytes: number;
+  format: string;
+}
+
+export async function exportLibrary(
+  format: "csv" | "m3u8",
+  path: string,
+  ids?: string[],
+): Promise<ExportResponse> {
+  const res = await fetch(apiUrl("/api/library/export"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ format, path, ids }),
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `export_${res.status}`));
+  }
+  return (await res.json()) as ExportResponse;
+}
+
+export function classifyLoginError(err: unknown): { key: string; detail?: string } {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes("cancelled")) return { key: "account.login.cancelled" };
+  if (msg.includes("timeout")) return { key: "account.login.timeout" };
+  if (msg.includes("login_in_progress")) return { key: "account.login.in_progress" };
+  return { key: "account.login.failed", detail: msg.replace(/^Error:\s*/, "") };
+}

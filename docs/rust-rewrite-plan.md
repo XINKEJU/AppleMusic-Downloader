@@ -20,7 +20,7 @@ rust/
     amdl-mux/                    解密与 MP4 封装（已迁入，去 pyo3），源自 gamdl/downloader/ammuxer
     amdl-server/                 axum HTTP + WebSocket，路由与载荷对齐原 FastAPI
     amdl-cli/                    clap 入口（serve / download / version / paths）
-    amdl-app/                    （待建）Tauri 2 桌面壳，加载 amdl-server 与前端产物
+    amdl-app/                    Tauri 2 桌面壳（已建）：随机回环端口内嵌 amdl-server，webview 同源加载前端产物
 ```
 
 前端 `src/frontend`（Next.js 静态导出，约 2.7k 行 TSX）保持不变，由 `amdl-server` 托管静态资源，Tauri 壳仅负责窗口与系统集成。
@@ -30,17 +30,17 @@ rust/
 | Python 模块 | 行数 | Rust 对应 | 状态 |
 |---|---:|---|---|
 | `amdl/enums.py` + gamdl enums | ~100 | `amdl-core/src/enums.rs` | ✅ 已完成（含大小写/下划线兼容） |
-| `amdl/converter.py` | 338 | `amdl-core/src/converter.rs` | ✅ 预设与参数构建已完成；子进程执行待接 |
+| `amdl/converter.py` | 338 | `amdl-core/src/converter.rs` | ✅ 预设/参数、FFmpeg 子进程与取消轮询、可执行白名单；已接入 `NativeExecutor` |
 | `amdl/options.py` | 191 | `amdl-core/src/options.rs` | ✅ 字段、默认值、别名、校验全部对齐 |
 | `amdl/dependency_manager.py`（路径部分） | — | `amdl-core/src/paths.rs` | ✅ 已完成（`AMDL_DATA_DIR` / 源码树 / 用户目录） |
 | `server.py` 设置读写 | — | `amdl-core/src/settings.rs` | ✅ 已完成（合并写、原子替换） |
 | `task_manager.py` | 517 | `amdl-core/src/task.rs` | ✅ 队列/并发/取消/日志上限/WS 广播已完成；`NativeExecutor` 已接入 |
-| `server.py` | 787 | `amdl-server/src/lib.rs` | ✅ 路由与鉴权/同源校验已移植；依赖下载进度为占位 |
-| `cli.py` | 185 | `amdl-cli/src/main.rs` | ✅ `serve`/`download`/`version`/`paths` 已可用（`download` 走原生引擎） |
+| `server.py` | 787 | `amdl-server/src/lib.rs` | ✅ 路由、鉴权/同源校验、依赖探测进度、更新检查均已移植；支持从已绑定 listener 启动 |
+| `cli.py` | 185 | `amdl-cli/src/main.rs` | ✅ `serve`/`download`/`version`/`paths`/`deps` 已可用（`download` 合并 settings.json，走原生引擎与转码） |
 | `cookies.txt` 解析 | — | `amdl-core/src/cookies.rs` | ✅ 已完成（Netscape 格式、`#HttpOnly_` 前缀、浮点过期时间） |
-| `core_downloader.py` | 1506 | `amdl-core/src/download.rs` + `engine.rs` + `collection.rs` + `duration.rs` + `playlist.rs` | ✅ 单曲/专辑/歌单/音乐视频链路、标签/歌词/封面、重试、时长校验、`.m3u8` 歌单、`item_progress` 实时进度；转码与依赖管理归 M4 |
-| `dependency_manager.py`（下载/解压） | 663 | `amdl-core/src/deps/`（待建） | ⬜ 未开始 |
-| `desktop_entry.py` + pywebview | 141 | `amdl-app`（Tauri 2） | ⬜ 未开始 |
+| `core_downloader.py` | 1506 | `amdl-core/src/download.rs` + `engine.rs` + `collection.rs` + `duration.rs` + `playlist.rs` | ✅ 单曲/专辑/歌单/音乐视频链路、标签/歌词/封面、重试、时长校验、`.m3u8` 歌单、`item_progress` 实时进度；转码已接入 |
+| `dependency_manager.py`（下载/解压） | 663 | `amdl-core/src/deps.rs` + `paths::which` | ✅ 平台 URL/镜像回退、流式下载、SHA-256 清单、zip/tar.gz/tar.xz/raw 安全解压、winget、进度状态；`amdl deps` 与 `/api/dependencies` 已接入 |
+| `desktop_entry.py` + pywebview | 141 | `amdl-app`（Tauri 2） | ✅ 随机回环端口内嵌 axum、webview 同源加载、导航白名单、原生文件选择命令、macOS bundle/DMG 已产出 |
 | gamdl `api/apple_music.py` | 789 | `amdl-core/src/apple_music.rs` | ✅ 已完成（真实账号联调通过） |
 | gamdl `api/wrapper.py` | 178 | `amdl-core/src/wrapper.rs` | ✅ 已完成（含 2FA 登录，mock 测试覆盖） |
 | gamdl `interface/*` | ~1800 | `amdl-core/src/interface.rs` + `m3u8.rs` + `cookies.rs` + `itunes.rs` + `widevine_cdm.rs` + `lyrics.rs` + `cover.rs` + `tagging.rs` + `template.rs` | ✅ 取流（web/non-web/library/音乐视频视频+音频轨选择）、TTML 歌词转 LRC/SRT/TTML、封面、标签映射、路径模板；Widevine CDM 已接入 `widevine 0.2.0`（真 `.wvd` 待实测） |
@@ -67,9 +67,24 @@ rust/
     - 音乐视频：`m3u8.rs` 支持 `#EXT-X-MEDIA` 与 `RESOLUTION`；`interface.rs` 按 `avc1`/`hvc1` 与分辨率选视频轨、按 `audio-stereo-256/128/…` 选音频轨并分别提取 PSSH/FairPlay key；`download.rs::download_music_video` 下载双轨、解密、`decrypt_and_mux_*` 封装并写标签。
     - `engine.rs`：按 URL 类型分派、`buffer_unordered` 并发受 `max_concurrent_downloads` 限制、每曲 3 次重试（1.5 s，仅网络/5xx/429 重试，配置类错误快速失败）、`item_progress` 广播 `title/percent/downloaded_bytes/total_bytes`、完成事件与 `.m3u8` 收尾写入。
     - 真网验证（`AMDL_TEST_COOKIES`）：`live_song_metadata_tags_and_lyrics`（标签/42 行 LRC/38 KB 封面）、`live_album_and_playlist_traversal`（叶惠美 11 曲；歌单 33 曲分页校验）、`live_music_video_stream_info`（`avc1.640028` 1080p + `audio-stereo-256`，PSSH 与 FairPlay key 均存在）、`live_song_requires_cdm_fails_before_download`（无 `.wvd` 在下载前快速失败）。`live_song_download_end_to_end_with_tags` 需 `AMDL_TEST_WVD`，本机无设备文件未执行。
-- **M4 转码与依赖管理**：FFmpeg 子进程封装、子进程终止注册表、依赖检测/下载/校验（SHA-256）、`N_m3u8DL-RE` 与 `MP4Box` 可选路径。
-- **M5 桌面壳与前端**：Tauri 2 窗口、文件选择对话框、系统托盘、自动更新；前端对接验证（WS 消息格式已对齐）。
-- **M6 打包与发布**：GitHub Actions 交叉编译（macOS arm64/x64、Windows、Linux）、体积与启动基准对比、v3.0 发布。
+- **M4 转码与依赖管理（已完成）**：
+  - `amdl-core/src/converter.rs`：8 种音频预设 / 7 种视频预设与封面流映射，`run_ffmpeg` 用 `kill_on_drop` + 50 ms 取消轮询替代全局子进程注册表（双管道并发排空，取消时最多等待 500 ms 收尾），`convert_file_list` 返回 `replacements`（原路径→新路径）供 `.m3u8` 重写；失败保留原文件。
+  - `amdl-core/src/deps.rs`：平台 URL 与 R2 镜像回退（Windows `N_m3u8DL-RE` 先 raw `.exe` 再 GitHub `.zip`）、流式下载与可选 SHA-256 清单（`AMDL_DEP_SHA256_FILE`）、zip/tar.gz/tar.xz/raw 解压（拒绝绝对路径、盘符与 `..`）、Windows winget、macOS Homebrew 提示、`AMDL_BUNDLE_DIR` sidecar 复制、进度状态与 `ensure_dependencies_async` 后台启动。
+  - 下载引擎接线：`engine.rs` 在每批下载后按 `audio_format`/`video_format` 调用 `convert_file_list`（`synced_lyrics_only` 跳过），更新 `.m3u8` 路径，尊重取消并把转换失败计入错误数；`duration.rs` 的 `resolve_ffprobe` 接入 PATH/bundle，并加 30 s 超时与 `kill_on_drop`。
+  - 安全对齐：`deps::is_allowed_executable` / `resolve_safe_ffmpeg` / `is_allowed_ffprobe` 限制可执行的二进制文件名（canonical 目标名白名单），避免通过 `settings.json` 或任务提交的 `ffmpeg_path` 执行任意程序。
+  - CLI：`amdl deps [--install]` 检查/安装依赖；`amdl download` 合并 `settings.json` 并新增 `--audio-format` / `--video-format` / `--ffmpeg` 参数。
+  - 验证：workspace 137 项单元测试通过（core 117 + mux 15 + server 5）；`amdl deps` 真机识别 ffmpeg 9.1 与 N_m3u8DL-RE 0.6.0、MP4Box 缺失并给出提示；真 cookies CLI 跑通认证、设置合并与无 CDM 快速失败。
+- **M5 桌面壳与前端（主体已完成）**：
+  - `amdl-app`（Tauri 2.13.1）：启动即在 `127.0.0.1:0` 绑定随机回环端口，通过 `serve_listener` 在后台运行 `amdl-server`，主窗口用 `WebviewUrl::External` 同源加载 `http://127.0.0.1:<port>/`；前端所有 `/api/*` 与 `/ws/*` 相对请求无需改动、无 CORS/token 注入。
+  - 导航白名单 `on_navigation` 仅放行该端口的本地 URL（拒绝 `127.0.0.1:<port>.evil.example` 等伪装及外部站点）；`Info.plist` 设置 `NSAllowsLocalNetworking=true` 以通过 macOS ATS。
+  - `bundle.resources` 将 `src/frontend/out`（1.0 MB）打包到 `Contents/Resources/frontend`；`resolve_frontend_dir` 按环境变量 → sidecar → macOS `Contents/Resources` → 源码树顺序解析。
+  - 原生文件选择命令（`pick_cookies_file` / `pick_wvd_file` / `pick_output_dir`）已通过 `tauri-plugin-dialog` 暴露，供后续前端接入；补齐前端设置页依赖的 `/api/system/check-update`（600 s 缓存、6 s 超时、版本比较、失败回退）。
+  - 验证：workspace 141 项单元测试通过（core 117 + mux 15 + server 6 + app 3）；`tauri build` 产出 `.app` 9.05 MiB / `.dmg` 4.32 MiB；打包后二进制实跑，启动至监听 101 ms，`/api/health`、`/`（前端 index.html）、`/api/system/check-update` 均返回 200。
+  - **M5 修复（GUI 相对路径 EROFS）**：Finder 启动 `.app` 时继承 `/` 为 CWD，macOS 根卷只读，导致 `settings.json` 中默认 `output_path: "./Apple Music"` 解析为 `/Apple Music` 并报 `os error 30`。现三层修复：`amdl-app::run` 启动时将 CWD 切到可写 `data_dir()`；`paths::resolve_writable_dir` 在 CWD 不可写时把相对路径锚定到 `data_dir()`；`engine::preflight_output` 在认证前写探针文件预检输出目录并打印实际路径，EROFS/EACCES/ENOENT 等 IO 错误直接快速失败不再重试 3 次。
+  - **M5 修复（Python 行为对齐，实测同曲同参产物一致）**：补齐三处移植缺口——① `engine::song_codec_priority` 对齐 `core_downloader.py` 的 `[codec_song, aac-web, aac-he-web]` 回退链，曲目无 Atmos 时自动回退而非直接报错；② `widevine_cdm::WvdCdm::default_device` 内置 gamdl 3.9.1 的 Android Studio Virtual Device（`default.wvd`），无 `wvd_path` 时同样可完成 Widevine 许可交换；③ `hls.rs` 解析 `#EXT-X-MAP` 的 `BYTERANGE` 并仅取该区间作为 init（此前忽略导致整份 9.36 MB 媒体文件被当作 init 追加在 28 个分片前，产物时长/体积正好翻倍）。同机同 cookies 对照 `157522017`（`codec=atmos`）：Python 与 Rust 均落盘 275.807891 s / 9.0 MB AAC M4A，标签与歌词一致。`#EXT-X-MAP BYTERANGE` 仅对 Apple Music 歌曲类 web 播放列表生效（11 首抽样全部携带 `BYTERANGE="1124/1127@0"` 且 CDN 均返回 206 精确长度）；音乐视频使用独立 init `.mp4` 与 `.m4s` 分片、无 BYTERANGE，该修复不介入。`fetch_bytes` 另加 206/长度强校验，避免 CDN 忽略 Range 时静默产出坏文件。
+  - **M5 修复（音乐视频 403 与 h265 回退）**：① mvod CDN 通过媒体播放列表 URL 上的 `accessKey` 授权分片，媒体播放列表内的分片/init URI 为相对路径且不带 query，直接请求全部 403；`hls::resolve_media_uri` 现对相对 URI 在无自身 query 时继承播放列表 URL 的 query（绝对 URI 保持原样），真网实测 MV 分片 200。② `engine::music_video_codec_priority` 对齐 `core_downloader.py` 的 `[codec_music_video, h265, h264]` 去重回退链，`h265` 不可用时自动改选 `h264` 并记录日志；`1726906324` 实测回退后落盘 264.991958 s / 342,279,031 B（h264 1920×1080 + aac 48 kHz 2ch），与 Python 版成功产物（264.991958 s / 342,622,138 B）时长精确一致。
+  - **尚未实现**：系统托盘、自动更新 UI 与前端对原生文件选择命令的调用（当前设置页仍用手填路径）。
+- **M6 打包与发布**：GitHub Actions 交叉编译（macOS arm64/x64、Windows、Linux）、代码签名/公证、体积与启动基准对比、v3.0 发布。
 
 ## 5. 关键风险与取舍
 
@@ -79,29 +94,53 @@ rust/
 4. **Wrapper v2 服务**：外部依赖（`127.0.0.1:10020`，API 版本 `0.0.2`），Rust 只做 HTTP 客户端，协议简单、风险低。
 5. **ammuxer 去 pyo3（已完成）**：`amdl-mux` 与 gamdl 的 `ammuxer` 保持同一算法实现，仅去掉 PyO3 绑定层；后续若上游 ammuxer 更新，可用同样方式重新同步。
 6. **前端契约**：WS 消息类型（`status`/`progress`/`item_progress`/`parsing`/`subscribed`/`pong`）与 REST 载荷已在 M0 对齐并有测试覆盖。
+7. **桌面壳同源加载（已选）**：Tauri 2 默认自定义协议（`tauri://localhost`）会让相对 `/api/*` 请求落空，因此改为 webview 直接加载内嵌 axum 的 `http://127.0.0.1:<随机端口>`，不改变前端任何代码；配套的 `Info.plist` 必须声明 `NSAllowsLocalNetworking=true`，且 `on_navigation` 白名单需校验端口后的分隔符以防伪装域名。代价是 webview 内默认 CSP 不注入、依赖 macOS ATS 本地例外。
+8. **GUI 相对路径必须锚定（已修）**：打包应用不能以进程 CWD 解释用户配置的相对路径（macOS GUI 启动通常继承只读 `/`）。所有 `output_path`/`temp_path` 经 `paths::resolve_writable_dir` 解析，启动前写探针验证可写性；持久化设置建议存绝对路径（如 `~/Music/Apple Music`）。
 
 ## 6. 验收标准
 
 - 同一份 `settings.json` 与 cookies 文件可直接被 Rust 版读取使用。
 - 前端无需改动即可完成：提交任务、查看进度、取消任务、清理临时目录、保存设置。
-- macOS arm64 DMG ≤ 15 MB，冷启动 ≤ 0.5 s，内存常驻 ≤ 50 MB。
-- 与 Python 版并行跑同一歌单，输出文件数量、命名、标签、封面、歌词一致。
+- macOS arm64 DMG ≤ 15 MB，冷启动 ≤ 0.5 s：实测 **4.32 MB / 101 ms**，达标。
+- 内存常驻 ≤ 50 MB：**未达标**——打包版主进程稳定后 RSS 约 108.6 MiB（WKWebView 相关 XPC 进程另计），主要来自 macOS WebKit 框架，与 Python 版 100 MB 级接近；收益主要体现在体积、启动与无需 Python 运行时，后续需在 M6 复核是否有 WebKit 内存调优空间。
+- 与 Python 版并行跑同一歌单，输出文件数量、命名、标签、封面、歌词一致（待真实 `.wvd` 端到端执行）。
 
 ## 7. 当前可运行命令
 
 ```bash
 cd rust
-cargo test --workspace                      # 116 项单元测试（core 97 + mux 15 + server 4）
+cargo test --workspace                      # 152 项单元测试（core 128 + mux 15 + server 6 + app 3）
 AMDL_TEST_COOKIES=/path/to/cookies.txt cargo test -p amdl-core -- --ignored   # 9 项真网测试（其中 2 项另需 AMDL_TEST_WVD）
 cargo run -p amdl-cli -- version            # amdl 2.5.2
 cargo run -p amdl-cli -- paths              # 查看数据目录解析
+cargo run -p amdl-cli -- deps               # 检查 ffmpeg/MP4Box/N_m3u8DL-RE（--install 触发自动下载）
 cargo run -p amdl-cli -- serve --port 8000  # 启动 HTTP/WS 服务（NativeExecutor）
-cargo run -p amdl-cli -- download "<歌曲/专辑/歌单/音乐视频 URL>" --cookies <cookies.txt> --output ./out
+cargo run -p amdl-cli -- download "<歌曲/专辑/歌单/音乐视频 URL>" --cookies <cookies.txt> --output ./out [--audio-format mp3]
+cargo run -p amdl-app                       # 启动 Tauri 桌面壳（内嵌随机回环端口服务）
+
+# 打包（需 Tauri CLI 2：npm i -g @tauri-apps/cli@2，或 npx --yes --package=@tauri-apps/cli@2 tauri build）
+cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos/*.app 与 *.dmg
 ```
 
 ### 已知未闭环项
 
-- 真实 `.wvd` 端到端解密：本机无设备文件，`live_song_download_end_to_end_with_tags` 与 `live_widevine_license_exchange` 已就绪待有设备时执行。
+- 用户提供自有 `.wvd` 的端到端回归：内置 gamdl 测试设备已跑通 Widevine 许可交换与解密（`157522017` 与 Python 版产物对齐）；自有设备文件路径待有设备时验证（ignored 测试 `AMDL_TEST_WVD`）。
 - FairPlay Wrapper 路径（`WrapperApi` + `decrypt_and_mux_wrapper`）未真网联调（MV 已接入该分支）。
 - 艺人页（`/artist/`）与 `post`（上传视频）URL 尚未支持，会返回明确错误。
-- `audio_format` / `video_format` 转码、依赖下载管理与子进程终止归 M4；Tauri 壳与打包归 M5/M6。
+- 转码与依赖管理已闭环于 M4，Tauri 壳与同源前端对接已闭环于 M5；系统托盘、原生文件选择的前端接线、交叉编译与 v3.0 发布归 M5 尾项/M6。
+- macOS 发布前需配置有效签名身份（`bundle.macOS.signingIdentity`），当前 bundle 仅 ad-hoc 签名；内存常驻 108.6 MiB 超过原定 50 MB 目标，见第 6 节。
+
+## 8. 桌面体验升级：紧凑窗口、排版重做与 Apple ID / 资料库（同日）
+
+- **窗口尺寸**：`amdl-app` 主窗口默认 `940×660`（最小 `760×540`，居中、可缩放），替换原 `1160×780 / 900×600`；常量 `MAIN_WINDOW_WIDTH/HEIGHT`、`MIN_WINDOW_WIDTH/HEIGHT`，并有单测约束默认尺寸保持紧凑且下限严格小于默认值。
+- **应用内 Apple ID 登录**：`amdl-app` 新增命令 `apple_login` / `apple_logout` / `pick_save_path`。登录用独立 `WebviewWindow`（label `apple-login`，460×720，Safari UA）加载 `https://music.apple.com/login`，每秒轮询 `window.cookies()`，捕获 `media-user-token` 后经 `cookies::to_netscape` 写入 `data_dir()/apple-cookies.txt` 并回写 `settings.cookies_path`，随即关窗；关窗=取消（`cancelled`），300 s 超时（`timeout`），并发调用返回 `login_in_progress`。登出删除 `.apple.com` 域 webview cookie、删除受管会话文件并清服务端缓存。
+- **远程来源 ACL**：Loopback 前端在 Tauri 视角属于 remote origin，自定义命令默认被拒。`amdl-app/build.rs` 改为 `try_build(Attributes::new().app_manifest(AppManifest::new().commands(&[…])))` 生成 `allow-<command>`，`capabilities/default.json` 增 `"remote": { "urls": ["http://127.0.0.1:*"] }` 与 6 条 `allow-*` 权限；前端通过 `window.__TAURI_INTERNALS__.invoke` 调用，无需 `withGlobalTauri`。
+- **账号与资料库 API**（`amdl-server/src/library.rs`、`amdl-core/src/library.rs`）：
+  - `GET /api/account` → `{logged_in, storefront?, subscription_active?, cookies_path?, reason?}`；`POST /api/account/logout` 注销并清缓存。
+  - `GET /api/library/songs[?refresh=1]` → `{songs, total, storefront, cached}`。按 `limit=100` 分页，首页取 `meta.total` 后以 `buffered(4)` 保序并发拉取其余页；`library.rs` 归一化 `catalogId` / `url` / `previews[0].url` / 高分辨率封面。未匹配目录的上传曲目 `url`/`preview_url` 缺失，视为不可下载/不可试听。
+  - `POST /api/library/export` `{format: csv|m3u8, path, ids?}` → 写出文件（CSV 带 UTF-8 BOM 与转义；M3U8 只含可下载曲目），路径相对时锚定 `data_dir()`。
+  - 缓存：账号 60 s、资料库 300 s；`POST /api/settings` 成功即整体清空缓存（切换 cookies/账号立即生效）。
+- **前端资料库页**（`src/frontend/app/components/library.tsx`）：未登录引导（登录 / 指定 cookies.txt）；已登录展示账号条、搜索（曲名/艺人/专辑）、排序、全选/多选、30 秒预览试听（底部 sticky 播放条 + 进度拖动 + 自动连播下一首可试听曲）、选中或全量 CSV / M3U8 导出（原生保存对话框）、批量下载到队列（合并当前设置为任务提交）。
+- **排版与主题**：`globals.css` 追加 v3 样式层（`--panel-bg/--panel-border/--accent/--control-bg/...` token、`.panel`、`.page-header/.page-title/.page-subtitle`、`.segmented`、自定义 checkbox、`.icon-btn`、`.song-row`、`.player-bar`、`.search-box`、`.sort-select` 等）；侧栏收窄至 188 px 并重写（品牌区、导航选中红条、账号 chip、语言分段、主题切换）；下载/设置/队列页改为窄版居中 + 统一页头。注意 Tailwind v4 下文件末尾非 layer 的 `.input{width:100%}` 会压过工具类，需用专用类（`.sort-select`、`.field-label-row`）或内联尺寸。
+- **验证**：`cargo test --workspace`：core 139 + mux 15 + server 10 + app 6 通过；`cargo clippy` 无 error，新增/改动文件零告警。真网（真实 cookies）：账号返回 `storefront=cn, subscription_active=true`；资料库 535 首（471 可下载、462 可试听，首次约 8–11 s，命中缓存后毫秒级）；CSV/M3U8 导出内容核对通过。`tauri build` 产出 `.app` 9.32 MiB / `.dmg` 4.45 MiB；覆盖安装 `/Applications` 后实测主窗口 941×661（居中），点击"登录 Apple ID"后 `apple_login` 拉起 461×721 登录窗并进入 cookie 轮询（日志 `waiting for Apple ID sign-in`），干净退出重启后默认显示新版下载页且侧栏账号 chip 显示 `Apple ID · 中国大陆`。
+- **未闭环**：应用内登录的"人工完成一次 Apple 登录（扫码 / 2FA）→ cookie 落盘 → 资料库自动刷新"整链路需用户手动操作验证（cookie 过滤、写盘与缺 token 拒绝有单测覆盖）；API 不返回用户名/邮箱，账号 UI 仅显示 "Apple ID · 店铺 / 订阅状态"；资料库首次全量拉取约 8–11 s（有骨架屏，缓存 300 s）。

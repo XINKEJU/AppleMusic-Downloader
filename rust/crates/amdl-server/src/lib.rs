@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
@@ -21,13 +22,17 @@ use amdl_core::options::DownloadOptions;
 use amdl_core::paths;
 use amdl_core::settings;
 use amdl_core::task::{DownloadExecutor, TaskManager, TaskStatus};
-use amdl_core::{ApiInfo, VERSION};
+use amdl_core::{deps, ApiInfo, VERSION};
+
+pub mod library;
 
 #[derive(Clone)]
 pub struct AppState {
     pub tasks: Arc<TaskManager>,
     pub api_token: String,
     pub frontend_dir: Option<PathBuf>,
+    /// Cached account / library responses shared by the account endpoints.
+    pub caches: library::Caches,
 }
 
 impl AppState {
@@ -36,6 +41,7 @@ impl AppState {
             tasks: Arc::new(TaskManager::new(1, executor)),
             api_token: std::env::var("AMDL_API_TOKEN").unwrap_or_default().trim().to_string(),
             frontend_dir: default_frontend_dir(),
+            caches: library::Caches::default(),
         }
     }
 }
@@ -134,8 +140,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/info", get(info))
         .route("/api/settings", get(get_settings).post(save_settings))
+        .route("/api/account", get(library::account_status))
+        .route("/api/account/logout", post(library::logout))
+        .route("/api/library/songs", get(library::library_songs))
+        .route("/api/library/export", post(library::export_library))
         .route("/api/dependencies", get(check_dependencies))
         .route("/api/dependencies/download-progress", get(dep_progress))
+        .route("/api/system/check-update", get(check_update))
         .route("/api/temp", delete(clean_temp))
         .route("/api/tasks", post(submit_task).get(list_tasks).delete(clear_tasks))
         .route("/api/tasks/{task_id}", get(get_task).delete(cancel_task))
@@ -153,9 +164,16 @@ pub fn build_router(state: AppState) -> Router {
     }
 }
 
-/// Serve the router with connect info attached (needed for loopback checks).
-pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+/// Serve the router on an already-bound listener with connect info attached
+/// (needed for loopback checks). Used by the Tauri desktop shell to start on
+/// an ephemeral loopback port before creating the webview.
+pub async fn serve_listener(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+) -> anyhow::Result<()> {
+    // Check (and, on Windows/Linux, auto-download) external binaries in the
+    // background, matching the legacy server's startup behaviour.
+    deps::ensure_dependencies_async();
     let app = build_router(state);
     axum::serve(
         listener,
@@ -163,6 +181,12 @@ pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// Bind `addr` and serve the router.
+pub async fn serve(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    serve_listener(state, listener).await
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────
@@ -179,7 +203,7 @@ async fn get_settings() -> Json<Value> {
     Json(settings::load())
 }
 
-async fn save_settings(Json(payload): Json<Value>) -> Response {
+async fn save_settings(State(state): State<AppState>, Json(payload): Json<Value>) -> Response {
     if !payload.is_object() {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -188,7 +212,12 @@ async fn save_settings(Json(payload): Json<Value>) -> Response {
             .into_response();
     }
     match settings::merge_and_save(&payload) {
-        Ok(_) => Json(json!({"status": "ok"})).into_response(),
+        Ok(_) => {
+            // Account/library caches are keyed by cookies_path; any settings
+            // change may switch the active account, so drop both.
+            state.caches.clear();
+            Json(json!({"status": "ok"})).into_response()
+        }
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"detail": err.to_string()})),
@@ -205,39 +234,6 @@ struct DepQuery {
     ffprobe_path: Option<String>,
 }
 
-fn find_executable(name: &str, explicit: Option<&str>) -> (bool, Option<String>) {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(p) = explicit.filter(|s| !s.trim().is_empty()) {
-        candidates.push(PathBuf::from(p));
-    }
-    candidates.push(paths::bin_dir().join(name));
-    candidates.push(PathBuf::from(name));
-
-    for candidate in candidates {
-        if candidate.is_file() {
-            return (true, Some(candidate.to_string_lossy().to_string()));
-        }
-        // Bare names: search PATH.
-        if candidate.components().count() == 1 {
-            if let Some(found) = search_path(&candidate.to_string_lossy()) {
-                return (true, Some(found.to_string_lossy().to_string()));
-            }
-        }
-    }
-    (false, None)
-}
-
-fn search_path(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 async fn check_dependencies(Query(q): Query<DepQuery>) -> Json<Value> {
     let specs = [
         ("ffmpeg", q.ffmpeg_path.as_deref()),
@@ -248,26 +244,120 @@ async fn check_dependencies(Query(q): Query<DepQuery>) -> Json<Value> {
     let mut deps = Vec::new();
     let mut all_ok = true;
     for (name, explicit) in specs {
-        let (found, path) = find_executable(name, explicit);
-        all_ok &= found;
-        deps.push(json!({"name": name, "found": found, "path": path, "version": Value::Null}));
+        let item = deps::find_executable(name, explicit).await;
+        all_ok &= item.found;
+        deps.push(item);
     }
     Json(json!({"all_ok": all_ok, "dependencies": deps}))
 }
 
 async fn dep_progress() -> Json<Value> {
-    let names = ["ffmpeg", "ffprobe", "MP4Box", "N_m3u8DL-RE"];
-    let mut deps = serde_json::Map::new();
-    for name in names {
-        let (found, _) = find_executable(name, None);
-        if found {
-            deps.insert(
+    let mut progress = deps::get_progress();
+    for name in ["ffmpeg", "ffprobe", "MP4Box", "N_m3u8DL-RE"] {
+        if deps::is_binary_available(name, None) {
+            progress.insert(
                 name.to_string(),
-                json!({"status": "ok", "progress": 100, "error": ""}),
+                deps::DepProgress {
+                    status: "ok".into(),
+                    progress: 100.0,
+                    error: String::new(),
+                },
             );
         }
     }
-    Json(json!({"dependencies": deps}))
+    Json(json!({"dependencies": progress}))
+}
+
+// ── Update check (frontend settings page) ──────────────────────────────
+
+const UPDATE_URL: &str =
+    "https://api.github.com/repos/wenfeng110402/AppleMusic-Downloader/releases/latest";
+const UPDATE_CACHE_TTL: Duration = Duration::from_secs(600);
+
+#[derive(serde::Deserialize, Default)]
+struct UpdateQuery {
+    force: Option<bool>,
+}
+
+fn parse_version(ver: &str) -> Vec<u64> {
+    let clean: String = ver
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    clean
+        .split('.')
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
+}
+
+fn default_update_payload() -> Value {
+    json!({
+        "has_update": false,
+        "current_version": VERSION,
+        "latest_version": VERSION,
+        "release_notes": "",
+        "release_url": "https://github.com/wenfeng110402/AppleMusic-Downloader/releases",
+    })
+}
+
+fn update_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, Value)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, Value)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+async fn check_update(Query(q): Query<UpdateQuery>) -> Json<Value> {
+    let now = std::time::Instant::now();
+    if !q.force.unwrap_or(false) {
+        if let Ok(cache) = update_cache().lock() {
+            if let Some((ts, data)) = cache.as_ref() {
+                if now.duration_since(*ts) < UPDATE_CACHE_TTL {
+                    return Json(data.clone());
+                }
+            }
+        }
+    }
+
+    let mut payload = default_update_payload();
+    if let Ok(client) = reqwest::Client::builder()
+        .user_agent(format!("AppleMusicDownloader/{VERSION}"))
+        .timeout(Duration::from_secs(6))
+        .build()
+    {
+        if let Ok(resp) = client
+            .get(UPDATE_URL)
+            .header("Accept", "application/vnd.github.v3+json")
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(data) = resp.json::<Value>().await {
+                    let tag = data
+                        .get("tag_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim_start_matches('v');
+                    let latest = if tag.is_empty() {
+                        VERSION.to_string()
+                    } else {
+                        tag.to_string()
+                    };
+                    payload = json!({
+                        "has_update": parse_version(&latest) > parse_version(VERSION),
+                        "current_version": VERSION,
+                        "latest_version": latest,
+                        "release_notes": data.get("body").and_then(|v| v.as_str()).unwrap_or(""),
+                        "release_url": data.get("html_url").and_then(|v| v.as_str())
+                            .unwrap_or("https://github.com/wenfeng110402/AppleMusic-Downloader/releases"),
+                    });
+                }
+            }
+        }
+    }
+    if let Ok(mut cache) = update_cache().lock() {
+        *cache = Some((now, payload.clone()));
+    }
+    Json(payload)
 }
 
 async fn clean_temp() -> Json<Value> {
@@ -548,6 +638,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn dependencies_endpoint_reports_four_items() {
+        let app = build_router(test_state(""));
+        let resp = app
+            .oneshot(HttpRequest::get("/api/dependencies").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        let items = body["dependencies"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        let names: Vec<&str> = items.iter().map(|i| i["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["ffmpeg", "ffprobe", "MP4Box", "N_m3u8DL-RE"]);
+        for item in items {
+            assert!(item["found"].is_boolean());
+            assert!(item.get("version").is_some());
+        }
+    }
+
+    #[test]
+    fn update_version_comparison_matches_legacy() {
+        assert_eq!(parse_version("v2.5.2"), vec![2, 5, 2]);
+        assert_eq!(parse_version("3.0.0-beta.1"), vec![3, 0, 0, 1]);
+        assert!(parse_version("v3.0.0") > parse_version(VERSION));
+        assert!(!(parse_version("v2.5.1") > parse_version(VERSION)));
+        let fallback = default_update_payload();
+        assert_eq!(fallback["current_version"], VERSION);
+        assert_eq!(fallback["has_update"], false);
     }
 
     struct EnvVar {

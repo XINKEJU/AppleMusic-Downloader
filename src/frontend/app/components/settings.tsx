@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { DEFAULT_FORM, apiUrl } from "../service";
+import { DEFAULT_FORM, apiUrl, pickNativePath } from "../service";
 import { useI18n } from "../i18n";
 import type { FormState, DependencyCheckItem, DependencyCheckResponse } from "../service";
 
@@ -113,6 +113,15 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const set = (key: keyof FormState, value: string | boolean | number) =>
     setForm((prev) => ({ ...prev, [key]: value }));
 
+  const browseCookies = async () => {
+    const picked = await pickNativePath("pick_cookies_file");
+    if (picked) set("cookies_path", picked);
+  };
+  const browseOutput = async () => {
+    const picked = await pickNativePath("pick_output_dir");
+    if (picked) set("output_path", picked);
+  };
+
   // ── download progress states ──────────────────────────
   const activeDownloads = Object.entries(downloadProgress).filter(
     ([, v]) => v.status === "downloading" || v.status === "extracting" || v.status === "winget"
@@ -133,8 +142,16 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   };
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto scroll-edge-top">
-      <div className="mx-auto w-full max-w-[520px] px-8 py-8">
+    <div className="flex flex-1 flex-col overflow-y-auto content-surface">
+      <div className="mx-auto w-full max-w-[560px] px-7 py-6">
+
+        <div className="page-header mb-5">
+          <div>
+            <div className="eyebrow mb-1.5">AMDL</div>
+            <h2 className="page-title">{t("settings.title")}</h2>
+            <p className="page-subtitle">{t("settings.subtitle")}</p>
+          </div>
+        </div>
 
         {/* ══════ Auto-download progress banner ══════ */}
         {activeDownloads.length > 0 && (
@@ -296,6 +313,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               dep={null}
               checking={false}
               onCheck={() => {}}
+              onBrowse={browseCookies}
             />
             <DepRow
               label={t("settings.output_path")}
@@ -304,6 +322,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               dep={null}
               checking={false}
               onCheck={() => {}}
+              onBrowse={browseOutput}
             />
             <DepRow
               label={t("settings.template_folder_album")}
@@ -396,6 +415,7 @@ function DepRow(props: {
   dep: DependencyCheckItem | null | undefined;
   checking: boolean;
   onCheck: () => void;
+  onBrowse?: () => void;
 }) {
   const { t } = useI18n();
   const statusIcon = props.dep
@@ -440,6 +460,15 @@ function DepRow(props: {
             onClick={props.onCheck}
           >
             {props.checking ? "…" : t("settings.check")}
+          </button>
+        ) : null}
+        {props.onBrowse ? (
+          <button
+            className="btn-secondary text-[10.5px] whitespace-nowrap px-2.5 py-1"
+            style={{ borderRadius: 6 }}
+            onClick={props.onBrowse}
+          >
+            {t("settings.browse")}
           </button>
         ) : null}
       </div>

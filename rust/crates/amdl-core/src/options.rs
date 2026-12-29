@@ -193,6 +193,17 @@ impl DownloadOptions {
         }
     }
 
+    /// Resolve `output_path` into a writable directory. Relative paths are
+    /// anchored to the CWD when writable, otherwise to the user data dir.
+    pub fn output_root(&self) -> PathBuf {
+        paths::resolve_writable_dir(&self.output_path)
+    }
+
+    /// Resolve `temp_path` with the same rules as [`Self::output_root`].
+    pub fn temp_root(&self) -> PathBuf {
+        paths::resolve_writable_dir(&self.temp_path)
+    }
+
     /// Validate and return the resolved cookies path (absolute when found).
     pub fn validate(&self) -> Result<PathBuf, ValidationError> {
         if self.urls.is_empty() || self.urls.iter().all(|u| u.trim().is_empty()) {

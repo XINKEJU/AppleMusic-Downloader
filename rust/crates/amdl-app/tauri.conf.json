@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Apple Music Downloader",
+  "version": "2.5.2",
+  "identifier": "com.amdl.desktop",
+  "build": {
+    "frontendDist": "../../../src/frontend/out"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "security": {
+      "csp": null
+    },
+    "windows": []
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "../../../icon.icns",
+      "../../../icon.ico",
+      "icons/icon.png",
+      "icons/icon@2x.png"
+    ],
+    "resources": {
+      "../../../src/frontend/out": "frontend"
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "infoPlist": "Info.plist"
+    }
+  }
+}

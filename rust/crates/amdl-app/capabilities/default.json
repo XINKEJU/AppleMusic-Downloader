@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissions for the Apple Music Downloader main window (loopback frontend)",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*"]
+  },
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "allow-pick-cookies-file",
+    "allow-pick-wvd-file",
+    "allow-pick-output-dir",
+    "allow-pick-save-path",
+    "allow-apple-login",
+    "allow-apple-logout"
+  ]
+}

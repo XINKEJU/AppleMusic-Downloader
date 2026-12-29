@@ -56,7 +56,7 @@ export default function TagInput({ value, onChange, placeholder }: TagInputProps
 
   return (
     <div
-      className="input mb-4 flex min-h-[80px] cursor-text flex-wrap items-start gap-1.5 py-2.5"
+      className="input flex min-h-[74px] cursor-text flex-wrap items-start gap-1.5 py-2.5 content-start"
       onClick={handleContainerClick}
     >
       {tags.map((tag, i) => (

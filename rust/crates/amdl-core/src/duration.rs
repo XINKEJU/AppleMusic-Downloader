@@ -2,10 +2,13 @@
 //! `amdl.core_downloader._validate_media_duration`): rejects clearly truncated
 //! media instead of silently treating it as a completed download.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde_json::Value;
+
+use crate::{deps, paths};
 
 /// Allowed difference between Apple's advertised duration and the file's
 /// actual duration (same 2.0 s tolerance as the Python implementation).
@@ -31,35 +34,40 @@ pub fn expected_duration_seconds(media_metadata: &Value) -> Option<f64> {
     (seconds > 0.0).then_some(seconds)
 }
 
-/// Prefer `ffprobe` next to a configured `ffmpeg` path, then fall back to
-/// `ffprobe` on `PATH`.
+/// Prefer `ffprobe` next to a configured `ffmpeg` path, then `PATH`, then the
+/// managed `bin/` / bundle directories, mirroring `_resolve_ffprobe`.
 pub fn resolve_ffprobe(ffmpeg_path: &str) -> String {
     let trimmed = ffmpeg_path.trim();
-    if trimmed.is_empty() {
-        return "ffprobe".into();
-    }
-    let path = Path::new(trimmed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if file_name == "ffmpeg" || file_name == "ffmpeg.exe" {
-        let sibling_name = if cfg!(windows) {
-            "ffprobe.exe"
-        } else {
-            "ffprobe"
-        };
-        if let Some(parent) = path.parent() {
-            let sibling = if parent.as_os_str().is_empty() {
-                Path::new(sibling_name).to_path_buf()
+    if !trimmed.is_empty() {
+        let path = Path::new(trimmed);
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if file_name == "ffmpeg" || file_name == "ffmpeg.exe" {
+            let sibling_name = if cfg!(windows) {
+                "ffprobe.exe"
             } else {
-                parent.join(sibling_name)
+                "ffprobe"
             };
-            if sibling.is_file() {
-                return sibling.to_string_lossy().to_string();
+            if let Some(parent) = path.parent() {
+                let sibling = if parent.as_os_str().is_empty() {
+                    PathBuf::from(sibling_name)
+                } else {
+                    parent.join(sibling_name)
+                };
+                if sibling.is_file() {
+                    return sibling.to_string_lossy().to_string();
+                }
             }
         }
+    }
+    if let Some(found) = paths::which("ffprobe") {
+        return found.to_string_lossy().to_string();
+    }
+    if let Some(bundled) = deps::find_bundled("ffprobe") {
+        return bundled.to_string_lossy().to_string();
     }
     "ffprobe".into()
 }
@@ -88,7 +96,12 @@ fn stream_duration(value: Option<&Value>) -> Option<f64> {
 /// Run `ffprobe` and return the duration in seconds, or `None` when the
 /// binary is unavailable or the file cannot be probed.
 pub async fn probe_media_duration(path: &Path, ffprobe_path: &str) -> Option<f64> {
-    let output = tokio::process::Command::new(ffprobe_path)
+    let probe_exe = Path::new(ffprobe_path);
+    if !deps::is_allowed_ffprobe(probe_exe) {
+        return None;
+    }
+    let mut command = tokio::process::Command::new(probe_exe);
+    command
         .args([
             "-v",
             "error",
@@ -101,8 +114,16 @@ pub async fn probe_media_duration(path: &Path, ffprobe_path: &str) -> Option<f64
         ])
         .arg(path)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        command.creation_flags(0x0800_0000);
+    }
+    let output = tokio::time::timeout(Duration::from_secs(30), command.output())
         .await
+        .ok()?
         .ok()?;
     if !output.status.success() {
         return None;
@@ -168,10 +189,34 @@ mod tests {
     }
 
     #[test]
-    fn resolves_ffprobe_next_to_ffmpeg() {
-        assert_eq!(resolve_ffprobe("ffmpeg"), "ffprobe");
-        assert_eq!(resolve_ffprobe("/usr/local/bin/ffmpeg"), "ffprobe");
-        assert_eq!(resolve_ffprobe(""), "ffprobe");
+    fn resolves_ffprobe_next_to_ffmpeg_or_path() {
+        assert_eq!(resolve_ffprobe(""), resolve_ffprobe("ffmpeg"));
+        assert_eq!(resolve_ffprobe("/definitely/missing/ffmpeg"), resolve_ffprobe(""));
+
+        let dir = std::env::temp_dir().join(format!("amdl-probe-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sibling = dir.join(if cfg!(windows) {
+            "ffprobe.exe"
+        } else {
+            "ffprobe"
+        });
+        std::fs::write(&sibling, b"fake").unwrap();
+        let ffmpeg = dir.join(if cfg!(windows) {
+            "ffmpeg.exe"
+        } else {
+            "ffmpeg"
+        });
+        assert_eq!(resolve_ffprobe(&ffmpeg.to_string_lossy()), sibling.to_string_lossy());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_non_ffprobe_executable() {
+        assert!(probe_media_duration(Path::new("/definitely/missing.m4a"), "/bin/sh")
+            .await
+            .is_none());
+        assert!(deps::is_allowed_ffprobe(Path::new("/opt/homebrew/bin/ffprobe")));
+        assert!(!deps::is_allowed_ffprobe(Path::new("/opt/homebrew/bin/ffmpeg")));
     }
 
     #[tokio::test]

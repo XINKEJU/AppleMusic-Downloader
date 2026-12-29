@@ -73,6 +73,7 @@ start.sh
 
 # ── Rust ────────────────────────────────────────────────────
 rust/target/
+rust/crates/amdl-app/gen/
 **/*.rs.bk
 *.pdb
 

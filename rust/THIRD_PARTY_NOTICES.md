@@ -40,3 +40,11 @@ Before publishing v3.0 binaries, pick one of these options:
 
 This file is a technical notice, not legal advice; confirm the choice with the
 project owner before the v3.0 release.
+
+## Bundled Widevine test device
+
+`crates/amdl-core/src/default.wvd` is the Android Studio Virtual Device dump
+distributed by `gamdl 3.9.1` (`gamdl/interface/wvd.py`, `WVD` constant). It is
+used when `wvd_path` is not configured, matching the Python release's
+out-of-the-box behaviour. It is a public test L3 device credential rather than
+a user-specific key; its redistribution follows gamdl's upstream terms.

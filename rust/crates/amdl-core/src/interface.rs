@@ -299,29 +299,62 @@ fn get_library_stream_info(webplayback: &Value) -> Option<StreamInfo> {
     })
 }
 
+/// Distinct `AUDIO` group ids advertised by a master playlist, in order.
+fn available_audio_groups(playlist: &m3u8::M3u8) -> Vec<String> {
+    let mut groups: Vec<String> = Vec::new();
+    for group in playlist
+        .media
+        .iter()
+        .filter(|m| m.media_type.as_deref() == Some("AUDIO"))
+        .filter_map(|m| m.group_id.as_deref())
+        .chain(playlist.variants.iter().filter_map(|v| v.audio.as_deref()))
+    {
+        if !groups.iter().any(|known| known == group) {
+            groups.push(group.to_string());
+        }
+    }
+    groups
+}
+
+fn codec_not_available(codec: SongCodec, playlist: Option<&m3u8::M3u8>) -> ApiError {
+    let groups = playlist.and_then(|p| {
+        let groups = available_audio_groups(p);
+        (!groups.is_empty()).then_some(groups)
+    });
+    match groups {
+        Some(groups) => ApiError::NotFound(format!(
+            "format not available for codec {}; available audio groups: {}",
+            codec.as_str(),
+            groups.join(", ")
+        )),
+        None => ApiError::NotFound(format!(
+            "format not available for codec {}",
+            codec.as_str()
+        )),
+    }
+}
+
 async fn get_stream_info_nonweb(
     api: &AppleMusicApi,
     m3u8_master_url: Option<&str>,
     codec: SongCodec,
-) -> Result<Option<StreamInfo>, ApiError> {
+) -> Result<StreamInfo, ApiError> {
     let Some(master_url) = m3u8_master_url else {
-        return Ok(None);
+        return Err(codec_not_available(codec, None));
     };
     let master_text = api.fetch_text(master_url).await?;
     let master = m3u8::parse(&master_text);
 
     if is_enhanced_master(&master) {
         let Some(variant) = pick_enhanced_variant(&master, codec) else {
-            return Ok(None);
+            return Err(codec_not_available(codec, Some(&master)));
         };
-        let info = stream_info_from_playlist(api, master_url, variant, false).await?;
-        Ok(Some(info))
+        stream_info_from_playlist(api, master_url, variant, false).await
     } else {
         let Some(variant) = pick_nonenhanced_variant(&master, codec) else {
-            return Ok(None);
+            return Err(codec_not_available(codec, Some(&master)));
         };
-        let info = stream_info_from_playlist(api, master_url, variant, true).await?;
-        Ok(Some(info))
+        stream_info_from_playlist(api, master_url, variant, true).await
     }
 }
 
@@ -356,13 +389,7 @@ pub async fn get_stream_info(
     }
 
     let master_url = get_m3u8_master_url(api, media_id, playback).await?;
-    if let Some(info) = get_stream_info_nonweb(api, master_url.as_deref(), codec).await? {
-        return Ok(info);
-    }
-    Err(ApiError::NotFound(format!(
-        "format not available for codec {}",
-        codec.as_str()
-    )))
+    get_stream_info_nonweb(api, master_url.as_deref(), codec).await
 }
 
 // ── Music videos ────────────────────────────────────────────────────────
@@ -819,5 +846,23 @@ mod tests {
         let full = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0xABu8; 40]);
         let bytes = reconstruct_pssh(&full).unwrap();
         assert_eq!(bytes, vec![0xABu8; 40]);
+    }
+
+    #[test]
+    fn codec_not_available_reports_available_audio_groups() {
+        let master = m3u8::parse(
+            "#EXTM3U\n\
+             #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256\",NAME=\"songEnhanced\"\n\
+             #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-alac-stereo-44100-16\",NAME=\"songEnhanced\"\n\
+             #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=254590,CODECS=\"mp4a.40.2\",AUDIO=\"audio-stereo-256\"\n\
+             a.m3u8\n",
+        );
+        assert_eq!(
+            available_audio_groups(&master),
+            vec!["audio-stereo-256", "audio-alac-stereo-44100-16"]
+        );
+        let err = codec_not_available(SongCodec::Atmos, Some(&master)).to_string();
+        assert!(err.contains("format not available for codec atmos"), "{err}");
+        assert!(err.contains("audio-alac-stereo-44100-16"), "{err}");
     }
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pick-wvd-file"
+description = "Enables the pick_wvd_file command without any pre-configured scope."
+commands.allow = ["pick_wvd_file"]
+
+[[permission]]
+identifier = "deny-pick-wvd-file"
+description = "Denies the pick_wvd_file command without any pre-configured scope."
+commands.deny = ["pick_wvd_file"]

@@ -36,6 +36,9 @@ pub struct HlsSegment {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MediaPlaylist {
     pub init: Option<String>,
+    /// `#EXT-X-MAP` `BYTERANGE` — without it the init URI points at the
+    /// whole media file and downloading it wholesale doubles the output.
+    pub init_byte_range: Option<(u64, Option<u64>)>,
     pub segments: Vec<HlsSegment>,
     /// Present when the playlist is a master playlist.
     pub variants: Vec<(String, u64)>,
@@ -66,6 +69,31 @@ fn resolve(base: &str, uri: &str) -> String {
         Ok(u) => u.to_string(),
         Err(_) => uri.to_string(),
     }
+}
+
+/// Resolve a media-playlist URI. Apple's music-video CDN authorises fragments
+/// through the `accessKey` query attached to the media playlist URL; relative
+/// fragment/init URIs carry no query, so without inheriting it every fragment
+/// request is rejected with 403.
+fn resolve_media_uri(base_url: &str, uri: &str) -> String {
+    let resolved = resolve(base_url, uri);
+    if uri.contains("://") || uri.starts_with("//") {
+        return resolved;
+    }
+    let Ok(base) = Url::parse(base_url) else {
+        return resolved;
+    };
+    let Some(query) = base.query().filter(|q| !q.is_empty()) else {
+        return resolved;
+    };
+    let Ok(mut target) = Url::parse(&resolved) else {
+        return resolved;
+    };
+    if target.query().is_some() {
+        return resolved;
+    }
+    target.set_query(Some(query));
+    target.to_string()
 }
 
 fn parse_iv(raw: &str) -> Option<[u8; 16]> {
@@ -117,7 +145,10 @@ pub fn parse_media_playlist(content: &str, base_url: &str) -> MediaPlaylist {
         } else if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
             let attrs = crate::m3u8::parse_attributes(rest);
             if let Some(uri) = attr(&attrs, "URI") {
-                out.init = Some(resolve(base_url, &uri));
+                out.init = Some(resolve_media_uri(base_url, &uri));
+                out.init_byte_range = attr(&attrs, "BYTERANGE")
+                    .as_deref()
+                    .and_then(parse_byterange);
             }
         } else if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
             let attrs = crate::m3u8::parse_attributes(rest);
@@ -147,7 +178,7 @@ pub fn parse_media_playlist(content: &str, base_url: &str) -> MediaPlaylist {
         } else {
             let sequence = next_sequence.take().unwrap_or(media_sequence);
             out.segments.push(HlsSegment {
-                uri: resolve(base_url, line),
+                uri: resolve_media_uri(base_url, line),
                 byte_range: pending_range.take(),
                 key: current_key.clone(),
                 sequence,
@@ -200,7 +231,18 @@ async fn fetch_bytes(
             message: body,
         });
     }
-    Ok(resp.bytes().await?.to_vec())
+    let bytes = resp.bytes().await?;
+    if let Some((len, _)) = range {
+        // A server that ignores `Range` and returns 200 with the whole file
+        // would silently corrupt the fMP4 stream; fail loudly instead.
+        if status != reqwest::StatusCode::PARTIAL_CONTENT || bytes.len() as u64 != len {
+            return Err(ApiError::Invalid(format!(
+                "hls: byte range request for {url} returned {} bytes (expected {len})",
+                bytes.len()
+            )));
+        }
+    }
+    Ok(bytes.to_vec())
 }
 
 /// Download an HLS stream (or a direct media file) to `output`.
@@ -351,7 +393,7 @@ where
     }
 
     let init_data = match &playlist.init {
-        Some(init_url) => Some(fetch_bytes(client, init_url, None).await?),
+        Some(init_url) => Some(fetch_bytes(client, init_url, playlist.init_byte_range).await?),
         None => None,
     };
 
@@ -444,9 +486,11 @@ seg2.m4s\n\
             p.segments[0].uri,
             "https://audio-ssl.itunes.apple.com/abc/def/seg1.m4s"
         );
+        assert_eq!(p.init_byte_range, None);
         assert_eq!(p.segments[0].sequence, 0);
         assert_eq!(p.segments[1].sequence, 1);
         let key = p.segments[0].key.as_ref().unwrap();
+
         assert_eq!(key.method, "SAMPLE-AES-CTR");
         assert_eq!(key.uri.as_deref(), Some("data:;base64,AAAA"),);
     }
@@ -481,6 +525,57 @@ media.mp4\n";
         assert_eq!(p.segments[1].byte_range, Some((50, Some(100))));
         assert_eq!(p.segments[0].sequence, 7);
         assert_eq!(p.segments[1].sequence, 8);
+    }
+
+    #[test]
+    fn parses_init_map_byterange() {
+        // Apple Music web-playback playlists put the moov init segment inside
+        // the same file as the encrypted media via EXT-X-MAP BYTERANGE.
+        let content = "#EXTM3U\n\
+#EXT-X-MAP:URI=\"mzaf_A157522017.rmhq.aac.wa.mp4\",BYTERANGE=\"1006@0\"\n\
+#EXTINF:9.98458,\n\
+#EXT-X-BYTERANGE:390400@1006\n\
+mzaf_A157522017.rmhq.aac.wa.mp4\n";
+        let p = parse_media_playlist(content, BASE);
+        assert_eq!(
+            p.init.as_deref(),
+            Some("https://audio-ssl.itunes.apple.com/abc/def/mzaf_A157522017.rmhq.aac.wa.mp4")
+        );
+        assert_eq!(p.init_byte_range, Some((1006, Some(0))));
+        assert_eq!(p.segments.len(), 1);
+        assert_eq!(p.segments[0].byte_range, Some((390400, Some(1006))));
+    }
+
+    #[test]
+    fn inherits_playlist_query_for_relative_media_uris() {
+        // Apple's mvod CDN signs the media playlist URL with `accessKey` and
+        // rejects fragment requests that omit it.
+        let base = "https://mvod.itunes.apple.com/abc/P1.m3u8?accessKey=xyz&a=1";
+        let content = "#EXTM3U\n\
+#EXT-X-MAP:URI=\"init.mp4\"\n\
+#EXTINF:4.0,\n\
+seg1.m4s\n\
+#EXTINF:4.0,\n\
+https://cdn.example/abs.m4s\n\
+#EXTINF:4.0,\n\
+seg2.m4s?token=own\n";
+        let p = parse_media_playlist(content, base);
+        assert_eq!(
+            p.init.as_deref(),
+            Some("https://mvod.itunes.apple.com/abc/init.mp4?accessKey=xyz&a=1")
+        );
+        assert_eq!(
+            p.segments[0].uri,
+            "https://mvod.itunes.apple.com/abc/seg1.m4s?accessKey=xyz&a=1"
+        );
+        assert_eq!(p.segments[1].uri, "https://cdn.example/abs.m4s");
+        assert_eq!(
+            p.segments[2].uri,
+            "https://mvod.itunes.apple.com/abc/seg2.m4s?token=own"
+        );
+        // Without a base query nothing changes.
+        let plain = parse_media_playlist(content, "https://aod.example/abc/P1.m3u8");
+        assert_eq!(plain.segments[0].uri, "https://aod.example/abc/seg1.m4s");
     }
 
     #[test]
@@ -550,5 +645,47 @@ high.m3u8\n";
         buf.truncate(len);
         let out = decrypt_aes128(buf, &key, &iv).unwrap();
         assert_eq!(out, plain);
+    }
+
+    #[tokio::test]
+    async fn fetch_bytes_rejects_server_ignoring_range() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let body = b"0123456789";
+            for full_body in [true, false] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 4096];
+                let _ = sock.read(&mut req).await.unwrap();
+                if full_body {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    sock.write_all(head.as_bytes()).await.unwrap();
+                    sock.write_all(body).await.unwrap();
+                } else {
+                    let head = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-5/10\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
+                    sock.write_all(head.as_bytes()).await.unwrap();
+                    sock.write_all(&body[2..6]).await.unwrap();
+                }
+            }
+        });
+
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/media.mp4");
+        let err = fetch_bytes(&client, &url, Some((4, Some(2))))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("expected 4"), "{err}");
+        assert_eq!(
+            fetch_bytes(&client, &url, Some((4, Some(2))))
+                .await
+                .unwrap(),
+            b"2345"
+        );
+        server.await.unwrap();
     }
 }
