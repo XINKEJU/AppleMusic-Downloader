@@ -1,21 +1,31 @@
 //! Native download engine: implements [`DownloadExecutor`] on top of
-//! [`crate::download::download_song`].
-//!
-//! Current scope (M3): single-song URLs / catalog song ids. Album, playlist
-//! and music-video URLs are recognised but reported as unsupported until the
-//! collection layer lands in M4.
+//! [`crate::download::download_song`] / [`crate::download::download_music_video`]
+//! and [`crate::collection`] for albums, playlists and music videos.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use url::Url;
+use futures_util::StreamExt;
 
 use crate::apple_music::AppleMusicApi;
-use crate::download::{download_song, DownloadContext};
+use crate::collection::{self, MediaKind, TrackRef};
+use crate::download::{
+    download_music_video, download_song, DownloadContext, DownloadProgress, DownloadRequest,
+    DownloadedSong, MusicVideoRequest,
+};
 use crate::error::ApiError;
 use crate::interface::WidevineCdm;
 use crate::options::DownloadOptions;
+use crate::playlist;
 use crate::task::{DownloadExecutor, TaskReporter};
+use crate::template::PlaylistTags;
 use crate::widevine_cdm::WvdCdm;
+
+/// Maximum download attempts per track (gamdl: 3 attempts, 1.5 s apart).
+const MAX_ATTEMPTS: u32 = 3;
+const RETRY_DELAY: Duration = Duration::from_millis(1500);
 
 /// The real engine used by `amdl serve` and `amdl download`.
 pub struct NativeExecutor;
@@ -28,40 +38,96 @@ pub struct NativeExecutor;
 /// - `https://music.apple.com/cn/album/叶惠美/535825000?i=535824738`
 /// - `https://music.apple.com/cn/song/晴天/535824738?i=535824738`
 pub fn parse_song_id(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.chars().all(|c| c.is_ascii_digit()) {
-        return Some(trimmed.to_string());
-    }
-    let url = Url::parse(trimmed).ok()?;
-    if let Some((_, value)) = url.query_pairs().find(|(k, _)| k == "i") {
-        if !value.is_empty() && value.chars().all(|c| c.is_ascii_digit()) {
-            return Some(value.to_string());
-        }
-    }
-    let segments: Vec<&str> = url
-        .path_segments()
-        .map(|s| s.collect())
-        .unwrap_or_default();
-    // .../{type}/{slug}/{id}
-    let is_song_path = segments
-        .iter()
-        .any(|s| matches!(*s, "song" | "songs" | "music-video" | "music-videos"));
-    if !is_song_path {
-        return None;
-    }
-    segments
-        .last()
-        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
-        .map(|s| s.to_string())
+    collection::parse_url(input)
+        .filter(|info| info.kind == MediaKind::Song && !info.is_library)
+        .map(|info| info.id)
 }
 
-fn build_context<'a>(cdm: Option<&'a WvdCdm>) -> DownloadContext<'a> {
-    DownloadContext {
-        cdm: cdm.map(|c| c as &dyn WidevineCdm),
-        wrapper: None,
+/// Whether a failed attempt is worth retrying (transient network/server
+/// errors). Configuration and payload errors fail immediately.
+fn is_retryable(err: &ApiError) -> bool {
+    match err {
+        ApiError::Http(_) | ApiError::Io(_) | ApiError::Response(_) => true,
+        ApiError::Status { status, .. } => *status == 429 || *status >= 500,
+        _ => false,
+    }
+}
+
+async fn download_track_once(
+    api: &AppleMusicApi,
+    ctx: &DownloadContext,
+    track: &TrackRef,
+    options: &DownloadOptions,
+    reporter: &TaskReporter,
+) -> Result<DownloadedSong, ApiError> {
+    let progress_reporter = reporter.clone();
+    let progress_cb = move |p: DownloadProgress| {
+        let percent = if p.total_segments > 0 {
+            ((p.completed_segments as f64 / p.total_segments as f64) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        progress_reporter.item_progress(serde_json::json!({
+            "title": p.title,
+            "percent": percent,
+            "downloaded_bytes": p.downloaded_bytes,
+            "total_bytes": p.total_bytes,
+        }));
+    };
+    match track.kind {
+        MediaKind::Song => {
+            let request = DownloadRequest {
+                codec: options.codec_song,
+                options,
+                is_library: track.is_library,
+                playlist: track.playlist.as_ref(),
+            };
+            download_song(api, ctx, &track.id, &request, progress_cb).await
+        }
+        MediaKind::MusicVideo => {
+            let request = MusicVideoRequest {
+                codec: options.codec_music_video,
+                options,
+                is_library: track.is_library,
+                playlist: track.playlist.as_ref(),
+            };
+            download_music_video(api, ctx, &track.id, &request, progress_cb).await
+        }
+        other => Err(ApiError::Invalid(format!(
+            "unsupported track kind: {}",
+            other.as_str()
+        ))),
+    }
+}
+
+async fn download_track_with_retry(
+    api: &AppleMusicApi,
+    ctx: &DownloadContext,
+    track: &TrackRef,
+    options: &DownloadOptions,
+    reporter: &TaskReporter,
+) -> Result<Option<DownloadedSong>, ApiError> {
+    let mut attempt = 0u32;
+    loop {
+        if reporter.is_cancelled() {
+            return Ok(None);
+        }
+        attempt += 1;
+        match download_track_once(api, ctx, track, options, reporter).await {
+            Ok(song) => return Ok(Some(song)),
+            Err(err) => {
+                if attempt < MAX_ATTEMPTS && is_retryable(&err) && !reporter.is_cancelled() {
+                    reporter.log(format!(
+                        "Attempt {attempt}/{MAX_ATTEMPTS} failed for \"{}\": {}",
+                        track.title(),
+                        describe_error(&err)
+                    ));
+                    tokio::time::sleep(RETRY_DELAY).await;
+                    continue;
+                }
+                return Err(err);
+            }
+        }
     }
 }
 
@@ -84,22 +150,25 @@ impl DownloadExecutor for NativeExecutor {
         }
 
         reporter.log(format!(
-            "native engine: {} URL(s), codec={}",
+            "native engine: {} URL(s), codec={}, music_video_codec={}",
             options.urls.len(),
-            options.codec_song.as_str()
+            options.codec_song.as_str(),
+            options.codec_music_video.as_str()
         ));
 
-        let api = AppleMusicApi::create_from_netscape_cookies(
-            &cookies,
-            None,
-            if options.language.is_empty() {
-                "en-US"
-            } else {
-                &options.language
-            },
-        )
-        .await
-        .map_err(|e| format!("authentication failed: {e}"))?;
+        let api = Arc::new(
+            AppleMusicApi::create_from_netscape_cookies(
+                &cookies,
+                None,
+                if options.language.is_empty() {
+                    "en-US"
+                } else {
+                    &options.language
+                },
+            )
+            .await
+            .map_err(|e| format!("authentication failed: {e}"))?,
+        );
         reporter.log(format!(
             "authenticated: storefront={} language={}",
             api.storefront, api.language
@@ -109,79 +178,191 @@ impl DownloadExecutor for NativeExecutor {
             Some(path) if !path.is_empty() => {
                 let cdm = WvdCdm::from_wvd_file(path).map_err(|e| e.to_string())?;
                 reporter.log(format!("widevine device loaded: {path}"));
-                Some(cdm)
+                Some(Arc::new(cdm) as Arc<WvdCdm>)
             }
             _ => {
                 reporter.log("no wvd_path configured: only DRM-free streams can be downloaded");
                 None
             }
         };
-        let ctx = build_context(cdm.as_ref());
+        let options = Arc::new(options);
 
-        let output_dir = Path::new(&options.output_path);
         let mut downloaded = 0usize;
         let mut failed = 0usize;
+        let mut outer_done = 0u64;
+        let mut outer_total = 0u64;
+        let concurrency = (options.max_concurrent_downloads as usize).clamp(1, 16);
 
         for url in &options.urls {
             if reporter.is_cancelled() {
                 reporter.log("task cancelled");
                 break;
             }
-            let Some(song_id) = parse_song_id(url) else {
-                reporter.log(format!(
-                    "unsupported or unrecognised URL (only single songs are supported): {url}"
-                ));
+            let Some(info) = collection::parse_url(url) else {
+                reporter.log(format!("unsupported or unrecognised URL: {url}"));
                 reporter.add_error();
                 failed += 1;
                 continue;
             };
-            reporter.log(format!("downloading song {song_id} ({url})"));
-            let progress_reporter = reporter.clone();
-            let result = download_song(
-                &api,
-                &ctx,
-                &song_id,
-                options.codec_song,
-                output_dir,
-                move |done, total| {
-                    progress_reporter.progress(done, total);
-                },
-            )
-            .await;
-            match result {
-                Ok(song) => {
-                    downloaded += 1;
-                    reporter.log(format!(
-                        "done: {} - {} [{}] {} bytes -> {}",
-                        song.meta.artist,
-                        song.meta.title,
-                        song.codec,
-                        song.bytes,
-                        song.path.display()
-                    ));
-                    reporter.item_progress(serde_json::json!({
-                        "media_id": song_id,
-                        "title": song.meta.title,
-                        "artist": song.meta.artist,
-                        "album": song.meta.album,
-                        "path": song.path.to_string_lossy(),
-                        "bytes": song.bytes,
-                        "segments": song.segments,
-                    }));
-                }
-                Err(e) => {
-                    failed += 1;
+
+            let log_reporter = reporter.clone();
+            let log = move |message: String| log_reporter.log(message);
+            let tracks = match collection::resolve_tracks(&api, &info, &log).await {
+                Ok(tracks) => tracks,
+                Err(err) => {
                     reporter.add_error();
-                    reporter.log(format!("failed: {song_id}: {}", describe_error(&e)));
+                    reporter.log(format!("failed to resolve {url}: {}", describe_error(&err)));
+                    failed += 1;
+                    continue;
+                }
+            };
+            if tracks.is_empty() {
+                reporter.log(format!("no tracks found for {url}"));
+                continue;
+            }
+
+            let track_total = tracks.len() as u64;
+            outer_total += track_total;
+            reporter.log(format!(
+                "resolved {} ({}) -> {} item(s), concurrency={concurrency}",
+                info.kind.as_str(),
+                url,
+                tracks.len()
+            ));
+
+            let batch_done = Arc::new(AtomicU64::new(0));
+            let batch_downloaded = Arc::new(AtomicUsize::new(0));
+            let batch_failed = Arc::new(AtomicUsize::new(0));
+            let playlist_entries: Arc<Mutex<Vec<(u32, PathBuf)>>> =
+                Arc::new(Mutex::new(Vec::new()));
+            let playlist_tags: Option<PlaylistTags> =
+                tracks.iter().find_map(|track| track.playlist.clone());
+
+            let tasks: Vec<_> = tracks
+                .into_iter()
+                .enumerate()
+                .map(|(index, track)| {
+                    let api = Arc::clone(&api);
+                    let cdm = cdm.clone();
+                    let options = Arc::clone(&options);
+                    let reporter = reporter.clone();
+                    let batch_done = Arc::clone(&batch_done);
+                    let batch_downloaded = Arc::clone(&batch_downloaded);
+                    let batch_failed = Arc::clone(&batch_failed);
+                    let playlist_entries = Arc::clone(&playlist_entries);
+                    async move {
+                        if reporter.is_cancelled() {
+                            return;
+                        }
+                        let ctx = DownloadContext {
+                            cdm: cdm.as_ref().map(|c| c.clone() as Arc<dyn WidevineCdm>),
+                            wrapper: None,
+                        };
+                        let title = track.title();
+                        reporter.log(format!(
+                            "downloading {}/{}: {title} ({})",
+                            index + 1,
+                            track_total,
+                            track.id
+                        ));
+                        let result =
+                            download_track_with_retry(&api, &ctx, &track, &options, &reporter)
+                                .await;
+                        let done = batch_done.fetch_add(1, Ordering::SeqCst) + 1;
+                        reporter.progress(outer_done + done, outer_total);
+                        match result {
+                            Ok(Some(song)) => {
+                                batch_downloaded.fetch_add(1, Ordering::SeqCst);
+                                let status = if song.lyrics_only {
+                                    "lyrics saved"
+                                } else if song.skipped_existing {
+                                    "skipped (exists)"
+                                } else {
+                                    "done"
+                                };
+                                reporter.log(format!(
+                                    "{status}: {} - {} [{}] {} bytes -> {}",
+                                    song.meta.artist,
+                                    song.meta.title,
+                                    song.codec,
+                                    song.bytes,
+                                    song.path.display()
+                                ));
+                                if let Some(playlist_tags) = track.playlist.as_ref() {
+                                    if options.save_playlist && !song.lyrics_only {
+                                        if let Ok(mut entries) = playlist_entries.lock() {
+                                            entries.push((playlist_tags.track, song.path.clone()));
+                                        }
+                                    }
+                                }
+                                reporter.item_progress(serde_json::json!({
+                                    "media_id": track.id,
+                                    "title": song.meta.title,
+                                    "artist": song.meta.artist,
+                                    "album": song.meta.album,
+                                    "path": song.path.to_string_lossy(),
+                                    "bytes": song.bytes,
+                                    "segments": song.segments,
+                                    "percent": 100.0,
+                                    "downloaded_bytes": song.bytes,
+                                    "total_bytes": song.bytes,
+                                    "skipped_existing": song.skipped_existing,
+                                    "lyrics_only": song.lyrics_only,
+                                }));
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                batch_failed.fetch_add(1, Ordering::SeqCst);
+                                reporter.add_error();
+                                reporter.log(format!(
+                                    "failed: {} ({}): {}",
+                                    title,
+                                    track.id,
+                                    describe_error(&err)
+                                ));
+                            }
+                        }
+                    }
+                })
+                .collect();
+            let mut results = futures_util::stream::iter(tasks).buffer_unordered(concurrency);
+            while results.next().await.is_some() {}
+
+            outer_done += batch_done.load(Ordering::SeqCst);
+            downloaded += batch_downloaded.load(Ordering::SeqCst);
+            failed += batch_failed.load(Ordering::SeqCst);
+
+            if options.save_playlist && !reporter.is_cancelled() {
+                if let Some(tags) = playlist_tags.as_ref() {
+                    let entries = playlist_entries
+                        .lock()
+                        .map(|guard| guard.clone())
+                        .unwrap_or_default();
+                    if !entries.is_empty() {
+                        let playlist_path = crate::template::playlist_file_path(
+                            Path::new(&options.output_path),
+                            tags,
+                            &options,
+                        );
+                        match playlist::write_playlist_file(&playlist_path, &entries).await {
+                            Ok(()) => reporter.log(format!(
+                                "playlist file updated: {} ({} entries)",
+                                playlist_path.display(),
+                                entries.len()
+                            )),
+                            Err(err) => reporter.log(format!(
+                                "failed to write playlist file {}: {}",
+                                playlist_path.display(),
+                                describe_error(&err)
+                            )),
+                        }
+                    }
                 }
             }
         }
 
         if failed > 0 {
-            return Err(format!(
-                "{failed} of {} item(s) failed (downloaded {downloaded})",
-                options.urls.len()
-            ));
+            return Err(format!("{failed} item(s) failed (downloaded {downloaded})"));
         }
         reporter.log(format!("finished: {downloaded} item(s) downloaded"));
         Ok(())
@@ -234,6 +415,25 @@ mod tests {
         );
         assert_eq!(parse_song_id(""), None);
         assert_eq!(parse_song_id("not a url"), None);
+    }
+
+    #[test]
+    fn retries_only_transient_errors() {
+        assert!(is_retryable(&ApiError::Response("timeout".into())));
+        assert!(is_retryable(&ApiError::Status {
+            status: 503,
+            message: String::new()
+        }));
+        assert!(is_retryable(&ApiError::Status {
+            status: 429,
+            message: String::new()
+        }));
+        assert!(!is_retryable(&ApiError::Status {
+            status: 404,
+            message: String::new()
+        }));
+        assert!(!is_retryable(&ApiError::Invalid("config".into())));
+        assert!(!is_retryable(&ApiError::NotFound("x".into())));
     }
 
     #[tokio::test]

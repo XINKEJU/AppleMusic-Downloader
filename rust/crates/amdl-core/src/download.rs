@@ -1,8 +1,8 @@
 //! End-to-end single-song download pipeline (M3).
 //!
-//! Flow: metadata -> stream selection -> HLS download -> decrypt & mux.
-//! Mirrors gamdl's `AppleMusicSongDownloader` for the audio path, without
-//! tagging/cover embedding (those land with the M4/M5 orchestration layer).
+//! Flow: metadata -> tags/lyrics/cover -> stream selection -> HLS download ->
+//! decrypt & mux -> tag the MP4 -> write sidecar lyrics/cover files. Mirrors
+//! gamdl's `AppleMusicSongDownloader` + `AppleMusicDownloader`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,15 +10,22 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::apple_music::AppleMusicApi;
-use crate::enums::SongCodec;
+use crate::cover;
+use crate::duration::{self, DurationVerdict};
+use crate::enums::{MusicVideoCodec, SongCodec};
 use crate::error::ApiError;
-use crate::hls;
+use crate::hls::{self, HlsProgress};
 use crate::interface::{
-    get_stream_info, get_widevine_decryption_key, WidevineCdm,
+    get_music_video_stream_info, get_stream_info, get_widevine_decryption_key, MediaFileFormat,
+    WidevineCdm,
 };
+use crate::lyrics::{lyrics_ttml_from_song, parse_ttml, Lyrics};
+use crate::options::DownloadOptions;
+use crate::tagging::{CoverArt, MediaTags};
+use crate::template::{self, PlaylistTags};
 use crate::wrapper::WrapperApi;
 
-/// Metadata needed to name the output file and (later) write tags.
+/// Metadata needed to name the output file and report progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SongMeta {
     pub id: String,
@@ -31,6 +38,7 @@ pub struct SongMeta {
     pub disc_total: u32,
     pub release_date: Option<String>,
     pub isrc: Option<String>,
+    /// Raw artwork template URL (`{w}x{h}bb.jpg` placeholder intact).
     pub artwork_url: Option<String>,
 }
 
@@ -42,6 +50,12 @@ pub struct DownloadedSong {
     pub codec: String,
     pub segments: usize,
     pub bytes: u64,
+    pub synced_lyrics_path: Option<PathBuf>,
+    pub cover_path: Option<PathBuf>,
+    /// Existing file was kept because `overwrite` is off.
+    pub skipped_existing: bool,
+    /// Only the sidecar lyrics were written (`synced_lyrics_only`).
+    pub lyrics_only: bool,
 }
 
 /// Extract the fields we need from an AMP `/v1/catalog/{sf}/songs/{id}` payload.
@@ -62,12 +76,8 @@ pub fn parse_song_meta(song_json: &Value) -> Result<SongMeta, ApiError> {
             .unwrap_or_default()
             .to_string()
     };
-    let num_field = |key: &str| -> u32 {
-        attrs
-            .get(key)
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as u32
-    };
+    let num_field =
+        |key: &str| -> u32 { attrs.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as u32 };
     let disc_total = data
         .get("relationships")
         .and_then(|r| r.get("albums"))
@@ -93,7 +103,7 @@ pub fn parse_song_meta(song_json: &Value) -> Result<SongMeta, ApiError> {
         .get("artwork")
         .and_then(|a| a.get("url"))
         .and_then(|u| u.as_str())
-        .map(|u| u.replace("{w}x{h}", "3000x3000"));
+        .map(|u| u.to_string());
 
     Ok(SongMeta {
         id: data
@@ -120,85 +130,207 @@ pub fn parse_song_meta(song_json: &Value) -> Result<SongMeta, ApiError> {
     })
 }
 
-/// Replace characters that are illegal in file names on any supported OS.
-pub fn sanitize_component(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0' => '_',
-            c if (c as u32) < 0x20 => '_',
-            c => c,
-        })
-        .collect();
-    let trimmed = cleaned.trim().trim_end_matches('.').trim();
-    if trimmed.is_empty() {
-        "_".to_string()
-    } else {
-        trimmed.to_string()
+/// Optional context for decrypting the stream (owned so download futures are
+/// `'static` and can run concurrently).
+#[derive(Clone, Default)]
+pub struct DownloadContext {
+    pub cdm: Option<Arc<dyn WidevineCdm>>,
+    pub wrapper: Option<Arc<WrapperApi>>,
+}
+
+/// Per-song parameters (codec, output options, library/playlist context).
+pub struct DownloadRequest<'a> {
+    pub codec: SongCodec,
+    pub options: &'a DownloadOptions,
+    pub is_library: bool,
+    pub playlist: Option<&'a PlaylistTags>,
+}
+
+/// Per-music-video parameters.
+pub struct MusicVideoRequest<'a> {
+    pub codec: MusicVideoCodec,
+    pub options: &'a DownloadOptions,
+    pub is_library: bool,
+    pub playlist: Option<&'a PlaylistTags>,
+}
+
+/// Progress snapshot handed to the engine for `item_progress` broadcasts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub title: String,
+    pub completed_segments: u64,
+    pub total_segments: u64,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// Resolve song metadata, converting library items to their catalog entry when
+/// available (library-only songs keep `is_library = true`).
+async fn resolve_song_json(
+    api: &AppleMusicApi,
+    song_id: &str,
+    is_library: bool,
+) -> Result<(Value, bool, String), ApiError> {
+    if !is_library {
+        return Ok((api.get_song(song_id).await?, false, song_id.to_string()));
     }
+    let library = api.get_library_song(song_id).await?;
+    let data = library.pointer("/data/0");
+    let is_library_item = data
+        .and_then(|d| d.pointer("/attributes/playParams/isLibrary"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if is_library_item {
+        if let Some(catalog) = data.and_then(|d| d.pointer("/relationships/catalog/data/0")) {
+            let catalog_id = catalog
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(song_id)
+                .to_string();
+            return Ok((serde_json::json!({ "data": [catalog] }), false, catalog_id));
+        }
+    }
+    Ok((library, true, song_id.to_string()))
 }
 
-/// Default output path: `{album_artist}/{album}/{track:02d} {title}.m4a`
-/// (or `{artist}/Unknown Album/{title}.m4a` when there is no album).
-pub fn default_output_path(meta: &SongMeta, output_dir: &Path) -> PathBuf {
-    let folder = if meta.album.is_empty() {
-        PathBuf::from(sanitize_component(&meta.artist)).join("Unknown Album")
-    } else {
-        PathBuf::from(sanitize_component(&meta.album_artist))
-            .join(sanitize_component(&meta.album))
-    };
-    let file = if meta.album.is_empty() || meta.track_number == 0 {
-        format!("{}.m4a", sanitize_component(&meta.title))
-    } else if meta.disc_total > 1 {
-        format!(
-            "{}-{:02} {}.m4a",
-            meta.disc_number,
-            meta.track_number,
-            sanitize_component(&meta.title)
-        )
-    } else {
-        format!(
-            "{:02} {}.m4a",
-            meta.track_number,
-            sanitize_component(&meta.title)
-        )
-    };
-    output_dir.join(folder).join(file)
+fn asset_metadata(webplayback: &Value) -> Option<&Value> {
+    let metadata = webplayback.pointer("/songList/0/assets/0/metadata")?;
+    metadata.as_object().map(|_| metadata)
 }
 
-/// Optional context for decrypting the stream.
-pub struct DownloadContext<'a> {
-    pub cdm: Option<&'a dyn WidevineCdm>,
-    pub wrapper: Option<&'a WrapperApi>,
+async fn write_sidecar(path: &Path, data: &[u8]) -> Result<(), ApiError> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::write(path, data).await?;
+    Ok(())
 }
 
-/// Download one song: stream selection, HLS fetch, decrypt and mux.
+/// Download one song: metadata, tags, lyrics, cover, stream selection, HLS
+/// fetch, decrypt, mux and tagging.
 ///
-/// `on_progress(completed_segments, total_segments)` reports HLS progress.
+/// `on_progress` reports HLS segment/byte progress.
 pub async fn download_song<F>(
     api: &AppleMusicApi,
-    ctx: &DownloadContext<'_>,
+    ctx: &DownloadContext,
     song_id: &str,
-    codec: SongCodec,
-    output_dir: &Path,
+    req: &DownloadRequest<'_>,
     on_progress: F,
 ) -> Result<DownloadedSong, ApiError>
 where
-    F: Fn(u64, u64) + Send + Sync,
+    F: Fn(DownloadProgress) + Send + Sync,
 {
-    let song = api.get_song(song_id).await?;
-    let meta = parse_song_meta(&song)?;
+    let options = req.options;
+    let (song_json, is_library, media_id) = resolve_song_json(api, song_id, req.is_library).await?;
+    let meta = parse_song_meta(&song_json)?;
 
-    let webplayback = if codec.is_web() {
-        Some(api.get_webplayback(song_id, false).await?)
-    } else {
-        None
+    // webplayback carries both the stream flavours and the localised asset
+    // metadata used for tags (mirrors gamdl's tag source).
+    let webplayback = api.get_webplayback(&media_id, is_library).await.ok();
+
+    let lyrics: Option<Lyrics> = lyrics_ttml_from_song(&song_json)
+        .map(|ttml| parse_ttml(ttml, options.synced_lyrics_format));
+
+    let mut tags = match webplayback.as_ref().and_then(asset_metadata) {
+        Some(metadata) => MediaTags::from_asset_metadata(metadata, None, &options.template_date),
+        None => MediaTags::from_song_json(&song_json, None, &options.template_date),
     };
+    tags.lyrics = lyrics.as_ref().and_then(|l| l.unsynced.clone());
+
+    let output_root = Path::new(&options.output_path);
+    let final_path = template::final_path(output_root, &tags, req.playlist, options);
+    if let Some(parent) = final_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    // Sidecar lyrics (written even when the audio is skipped).
+    let lrc_path = template::lyrics_path(&final_path, options.synced_lyrics_format);
+    let mut synced_lyrics_path = None;
+    if !options.no_synced_lyrics {
+        if let Some(synced) = lyrics.as_ref().and_then(|l| l.synced.as_ref()) {
+            if options.overwrite || !lrc_path.exists() {
+                write_sidecar(&lrc_path, synced.as_bytes()).await?;
+            }
+            synced_lyrics_path = Some(lrc_path.clone());
+        }
+    }
+
+    // Cover art: download once, embed into the MP4 and optionally save next to it.
+    let cover_art = match meta.artwork_url.as_deref() {
+        Some(template_url) if !template_url.is_empty() => {
+            let url = cover::cover_url(template_url, options.cover_size, options.cover_format);
+            match cover::fetch_cover(api, &url).await {
+                Ok(Some(bytes)) => Some(CoverArt {
+                    bytes,
+                    format: options.cover_format,
+                }),
+                Ok(None) => None,
+                Err(_) => None, // cover failures must never fail a download
+            }
+        }
+        _ => None,
+    };
+    let mut cover_path = None;
+    if options.save_cover {
+        if let Some(art) = cover_art.as_ref() {
+            let path = template::cover_path(&final_path, art.extension());
+            if options.overwrite || !path.exists() {
+                write_sidecar(&path, &art.bytes).await?;
+            }
+            cover_path = Some(path);
+        }
+    }
+
+    if options.synced_lyrics_only {
+        return Ok(DownloadedSong {
+            path: lrc_path,
+            meta,
+            codec: "lyrics".into(),
+            segments: 0,
+            bytes: 0,
+            synced_lyrics_path,
+            cover_path,
+            skipped_existing: false,
+            lyrics_only: true,
+        });
+    }
+
+    if final_path.exists() && !options.overwrite {
+        let expected = duration::expected_duration_seconds(&song_json);
+        let ffprobe = duration::resolve_ffprobe(&options.ffmpeg_path);
+        match duration::validate_media_duration(&final_path, expected, &ffprobe).await {
+            DurationVerdict::Verified(_) => {
+                let bytes = tokio::fs::metadata(&final_path).await?.len();
+                return Ok(DownloadedSong {
+                    path: final_path,
+                    meta,
+                    codec: req.codec.as_str().into(),
+                    segments: 0,
+                    bytes,
+                    synced_lyrics_path,
+                    cover_path,
+                    skipped_existing: true,
+                    lyrics_only: false,
+                });
+            }
+            DurationVerdict::Mismatch { .. } => {
+                // Truncated/invalid existing file: replace it with a fresh download.
+                let _ = tokio::fs::remove_file(&final_path).await;
+            }
+            DurationVerdict::Unverifiable(message) => {
+                return Err(ApiError::Invalid(format!(
+                    "existing \"{}\" cannot be verified; not treating it as successful: {message}",
+                    final_path.display()
+                )));
+            }
+        }
+    }
+
     let stream = get_stream_info(
         api,
-        song_id,
-        false,
-        codec,
+        &media_id,
+        is_library,
+        req.codec,
         webplayback.as_ref(),
         None,
     )
@@ -233,98 +365,101 @@ where
         ));
     };
 
-    let final_path = default_output_path(&meta, output_dir);
-    if let Some(parent) = final_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-
     // Stage the downloaded (possibly encrypted) stream next to the target so
     // the final move is atomic and the temp file is easy to clean up.
-    let staging = final_path.with_extension(format!("{}.part", codec.as_str()));
+    let staging = final_path.with_extension(format!("{}.part", req.codec.as_str()));
     let progress = Arc::new(on_progress);
+    let progress_title = tags.title.clone().unwrap_or_else(|| meta.title.clone());
     let progress_cb = {
         let progress = Arc::clone(&progress);
-        move |done: u64, total: u64| progress(done, total)
+        let title = progress_title.clone();
+        move |p: HlsProgress| {
+            progress(DownloadProgress {
+                title: title.clone(),
+                completed_segments: p.completed_segments,
+                total_segments: p.total_segments,
+                downloaded_bytes: p.downloaded_bytes,
+                total_bytes: p.total_bytes,
+            })
+        }
     };
 
-    let summary = hls::download_stream(
-        api.client(),
-        &stream.stream_url,
-        &staging,
-        8,
-        progress_cb,
-    )
-    .await?;
+    let summary =
+        hls::download_stream(api.client(), &stream.stream_url, &staging, 8, progress_cb).await?;
 
     if matches!(plan, DecryptPlan::DrmFree) {
         tokio::fs::rename(&staging, &final_path).await?;
-        return Ok(DownloadedSong {
-            path: final_path,
-            meta,
-            codec: stream.codec.clone(),
-            segments: summary.segments,
-            bytes: summary.bytes,
-        });
+    } else {
+        let staging_str = staging.to_string_lossy().to_string();
+        let final_str = final_path.to_string_lossy().to_string();
+
+        match plan {
+            DecryptPlan::DrmFree => unreachable!(),
+            DecryptPlan::Widevine { pssh } => {
+                let cdm = ctx.cdm.as_deref().expect("cdm checked above");
+                let key =
+                    get_widevine_decryption_key(api, cdm, &pssh, &media_id, is_library).await?;
+                let use_cenc = stream.use_cenc;
+                let single_key = stream.use_single_content_key;
+                let staging_clone = staging_str.clone();
+                let final_clone = final_str.clone();
+                let key_hex = key.key.clone();
+                tokio::task::spawn_blocking(move || {
+                    amdl_mux::decrypt_and_mux_hex(
+                        key_hex,
+                        staging_clone,
+                        final_clone,
+                        None,
+                        None,
+                        use_cenc,
+                        single_key,
+                        false,
+                    )
+                })
+                .await
+                .map_err(|e| ApiError::Invalid(format!("decrypt task panicked: {e}")))?
+                .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
+            }
+            DecryptPlan::FairPlay { key } => {
+                let wrapper = ctx.wrapper.as_ref().expect("wrapper checked above");
+                let host = wrapper.decrypt_host.clone();
+                let port = wrapper.decrypt_port;
+                let track_id = media_id.clone();
+                let single_key = stream.use_single_content_key;
+                let staging_clone = staging_str.clone();
+                let final_clone = final_str.clone();
+                tokio::task::spawn_blocking(move || {
+                    amdl_mux::decrypt_and_mux_wrapper(
+                        host,
+                        port,
+                        track_id,
+                        staging_clone,
+                        final_clone,
+                        key,
+                        None,
+                        None,
+                        single_key,
+                        false,
+                    )
+                })
+                .await
+                .map_err(|e| ApiError::Invalid(format!("decrypt task panicked: {e}")))?
+                .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
+            }
+        }
+        let _ = tokio::fs::remove_file(&staging).await;
     }
 
-    let staging_str = staging.to_string_lossy().to_string();
-    let final_str = final_path.to_string_lossy().to_string();
-
-    match plan {
-        DecryptPlan::DrmFree => unreachable!(),
-        DecryptPlan::Widevine { pssh } => {
-            let cdm = ctx.cdm.expect("cdm checked above");
-            let key = get_widevine_decryption_key(api, cdm, &pssh, song_id, false).await?;
-            let use_cenc = stream.use_cenc;
-            let single_key = stream.use_single_content_key;
-            let staging_clone = staging_str.clone();
-            let final_clone = final_str.clone();
-            let key_hex = key.key.clone();
-            tokio::task::spawn_blocking(move || {
-                amdl_mux::decrypt_and_mux_hex(
-                    key_hex,
-                    staging_clone,
-                    final_clone,
-                    None,
-                    None,
-                    use_cenc,
-                    single_key,
-                    false,
-                )
-            })
+    // Write iTunes-style tags (title/artist/album/track/lyrics/cover/ids).
+    let atoms = tags.to_atoms(cover_art.as_ref(), options.exclude_tags.as_deref());
+    if !atoms.is_empty() {
+        let path_clone = final_path.clone();
+        tokio::task::spawn_blocking(move || amdl_mux::apply_tags(&path_clone, &atoms))
             .await
-            .map_err(|e| ApiError::Invalid(format!("decrypt task panicked: {e}")))?
-            .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
-        }
-        DecryptPlan::FairPlay { key } => {
-            let wrapper = ctx.wrapper.expect("wrapper checked above");
-            let host = wrapper.decrypt_host.clone();
-            let port = wrapper.decrypt_port;
-            let track_id = song_id.to_string();
-            let single_key = stream.use_single_content_key;
-            let staging_clone = staging_str.clone();
-            let final_clone = final_str.clone();
-            tokio::task::spawn_blocking(move || {
-                amdl_mux::decrypt_and_mux_wrapper(
-                    host,
-                    port,
-                    track_id,
-                    staging_clone,
-                    final_clone,
-                    key,
-                    None,
-                    None,
-                    single_key,
-                    false,
-                )
-            })
-            .await
-            .map_err(|e| ApiError::Invalid(format!("decrypt task panicked: {e}")))?
-            .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
-        }
+            .map_err(|e| ApiError::Invalid(format!("tag task panicked: {e}")))?
+            .map_err(|e| ApiError::Invalid(format!("tagging failed: {e}")))?;
     }
 
-    let _ = tokio::fs::remove_file(&staging).await;
     let bytes = tokio::fs::metadata(&final_path).await?.len();
 
     Ok(DownloadedSong {
@@ -333,6 +468,340 @@ where
         codec: stream.codec.clone(),
         segments: summary.segments,
         bytes,
+        synced_lyrics_path,
+        cover_path,
+        skipped_existing: false,
+        lyrics_only: false,
+    })
+}
+
+async fn resolve_music_video_json(
+    api: &AppleMusicApi,
+    video_id: &str,
+    is_library: bool,
+) -> Result<(Value, String), ApiError> {
+    if !is_library {
+        return Ok((api.get_music_video(video_id).await?, video_id.to_string()));
+    }
+    let library = api.get_library_music_video(video_id).await?;
+    if let Some(catalog) = library.pointer("/data/0/relationships/catalog/data/0") {
+        let catalog_id = catalog
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(video_id)
+            .to_string();
+        return Ok((serde_json::json!({ "data": [catalog] }), catalog_id));
+    }
+    Err(ApiError::Invalid(format!(
+        "library music video {video_id} has no catalog counterpart and is not streamable"
+    )))
+}
+
+/// Download one music video: metadata, tags, cover, video+audio stream
+/// selection, HLS download of both tracks, decrypt, mux and tag.
+pub async fn download_music_video<F>(
+    api: &AppleMusicApi,
+    ctx: &DownloadContext,
+    video_id: &str,
+    req: &MusicVideoRequest<'_>,
+    on_progress: F,
+) -> Result<DownloadedSong, ApiError>
+where
+    F: Fn(DownloadProgress) + Send + Sync,
+{
+    let options = req.options;
+    let (video_json, media_id) = resolve_music_video_json(api, video_id, req.is_library).await?;
+    let data = video_json
+        .pointer("/data/0")
+        .ok_or_else(|| ApiError::Invalid("music video response has no data[0]".into()))?;
+    let streamable = data
+        .pointer("/attributes/playParams")
+        .map(|v| !v.is_null())
+        .unwrap_or(false);
+    if !streamable {
+        return Err(ApiError::Invalid(format!(
+            "music video {media_id} is not streamable (no playParams)"
+        )));
+    }
+    let meta = parse_song_meta(&video_json)?;
+
+    let webplayback = api.get_webplayback(&media_id, false).await.ok();
+    let mut tags = match webplayback.as_ref().and_then(asset_metadata) {
+        Some(metadata) => MediaTags::from_asset_metadata(metadata, None, &options.template_date),
+        None => MediaTags::from_song_json(&video_json, None, &options.template_date),
+    };
+    tags.media_type = Some(6);
+    tags.lyrics = None;
+
+    let master_url = webplayback
+        .as_ref()
+        .and_then(|wp| wp.pointer("/songList/0/hls-playlist-url"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            ApiError::NotFound(format!("no HLS master URL for music video {media_id}"))
+        })?;
+
+    let stream = get_music_video_stream_info(api, &master_url, req.codec, 1080).await?;
+    let (file_ext, m4v_brand) = match stream.file_format {
+        MediaFileFormat::Mp4 => (".mp4", false),
+        _ => (".m4v", true),
+    };
+
+    let output_root = Path::new(&options.output_path);
+    let final_path =
+        template::final_path_with_ext(output_root, &tags, req.playlist, options, file_ext);
+    if let Some(parent) = final_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    if final_path.exists() && !options.overwrite {
+        let expected = duration::expected_duration_seconds(&video_json);
+        let ffprobe = duration::resolve_ffprobe(&options.ffmpeg_path);
+        match duration::validate_media_duration(&final_path, expected, &ffprobe).await {
+            DurationVerdict::Verified(_) => {
+                let bytes = tokio::fs::metadata(&final_path).await?.len();
+                return Ok(DownloadedSong {
+                    path: final_path,
+                    meta,
+                    codec: stream.video.codec.clone(),
+                    segments: 0,
+                    bytes,
+                    synced_lyrics_path: None,
+                    cover_path: None,
+                    skipped_existing: true,
+                    lyrics_only: false,
+                });
+            }
+            DurationVerdict::Mismatch { .. } => {
+                let _ = tokio::fs::remove_file(&final_path).await;
+            }
+            DurationVerdict::Unverifiable(message) => {
+                return Err(ApiError::Invalid(format!(
+                    "existing \"{}\" cannot be verified; not treating it as successful: {message}",
+                    final_path.display()
+                )));
+            }
+        }
+    }
+
+    // Cover art (embedded + optional sidecar), same as songs.
+    let cover_art = match meta.artwork_url.as_deref() {
+        Some(template_url) if !template_url.is_empty() => {
+            let url = cover::cover_url(template_url, options.cover_size, options.cover_format);
+            match cover::fetch_cover(api, &url).await {
+                Ok(Some(bytes)) => Some(CoverArt {
+                    bytes,
+                    format: options.cover_format,
+                }),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let mut cover_path = None;
+    if options.save_cover {
+        if let Some(art) = cover_art.as_ref() {
+            let path = template::cover_path(&final_path, art.extension());
+            if options.overwrite || !path.exists() {
+                write_sidecar(&path, &art.bytes).await?;
+            }
+            cover_path = Some(path);
+        }
+    }
+
+    enum MvPlan {
+        Widevine {
+            video_pssh: String,
+            audio_pssh: String,
+        },
+        FairPlay {
+            video_key: String,
+            audio_key: String,
+        },
+    }
+    let widevine_pssh = stream
+        .video
+        .widevine_pssh
+        .clone()
+        .zip(stream.audio.widevine_pssh.clone());
+    let fairplay_keys = stream
+        .video
+        .fairplay_key
+        .clone()
+        .zip(stream.audio.fairplay_key.clone());
+    let plan = match (widevine_pssh, fairplay_keys) {
+        (Some((video_pssh, audio_pssh)), _) if ctx.cdm.is_some() => MvPlan::Widevine {
+            video_pssh,
+            audio_pssh,
+        },
+        (Some(_), _) => {
+            return Err(ApiError::Invalid(
+                "stream is Widevine protected but no CDM (.wvd) was configured".into(),
+            ));
+        }
+        (None, Some((video_key, audio_key))) if ctx.wrapper.is_some() => MvPlan::FairPlay {
+            video_key,
+            audio_key,
+        },
+        (None, Some(_)) => {
+            return Err(ApiError::Invalid(
+                "stream is FairPlay protected but no wrapper was configured".into(),
+            ));
+        }
+        (None, None) => {
+            return Err(ApiError::Invalid(
+                "music video stream is encrypted but carries no Widevine PSSH or FairPlay key"
+                    .into(),
+            ));
+        }
+    };
+
+    let video_staging = PathBuf::from(format!("{}.video.part", final_path.display()));
+    let audio_staging = PathBuf::from(format!("{}.audio.part", final_path.display()));
+    let progress = Arc::new(on_progress);
+    let progress_title = tags.title.clone().unwrap_or_else(|| meta.title.clone());
+
+    let video_total_segments = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let video_total_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let video_cb = {
+        let progress = Arc::clone(&progress);
+        let title = progress_title.clone();
+        let total_segments = Arc::clone(&video_total_segments);
+        let total_bytes = Arc::clone(&video_total_bytes);
+        move |p: HlsProgress| {
+            total_segments.store(p.total_segments, std::sync::atomic::Ordering::SeqCst);
+            total_bytes.store(p.total_bytes, std::sync::atomic::Ordering::SeqCst);
+            progress(DownloadProgress {
+                title: title.clone(),
+                completed_segments: p.completed_segments,
+                total_segments: p.total_segments * 2,
+                downloaded_bytes: p.downloaded_bytes,
+                total_bytes: if p.total_bytes > 0 {
+                    p.total_bytes * 2
+                } else {
+                    0
+                },
+            })
+        }
+    };
+    let video_summary = hls::download_stream(
+        api.client(),
+        &stream.video.stream_url,
+        &video_staging,
+        8,
+        video_cb,
+    )
+    .await?;
+
+    let v_segments = video_total_segments.load(std::sync::atomic::Ordering::SeqCst);
+    let v_bytes = video_summary.bytes;
+    let v_total_bytes = video_total_bytes.load(std::sync::atomic::Ordering::SeqCst);
+    let audio_cb = {
+        let progress = Arc::clone(&progress);
+        let title = progress_title.clone();
+        move |p: HlsProgress| {
+            progress(DownloadProgress {
+                title: title.clone(),
+                completed_segments: v_segments + p.completed_segments,
+                total_segments: v_segments + p.total_segments,
+                downloaded_bytes: v_bytes + p.downloaded_bytes,
+                total_bytes: if v_total_bytes > 0 && p.total_bytes > 0 {
+                    v_total_bytes + p.total_bytes
+                } else {
+                    0
+                },
+            })
+        }
+    };
+    let audio_summary = hls::download_stream(
+        api.client(),
+        &stream.audio.stream_url,
+        &audio_staging,
+        8,
+        audio_cb,
+    )
+    .await?;
+
+    let audio_path = audio_staging.to_string_lossy().to_string();
+    let video_path = video_staging.to_string_lossy().to_string();
+    let final_str = final_path.to_string_lossy().to_string();
+    match plan {
+        MvPlan::Widevine {
+            video_pssh,
+            audio_pssh,
+        } => {
+            let cdm = ctx.cdm.as_deref().expect("cdm checked above");
+            let video_key =
+                get_widevine_decryption_key(api, cdm, &video_pssh, &media_id, false).await?;
+            let audio_key =
+                get_widevine_decryption_key(api, cdm, &audio_pssh, &media_id, false).await?;
+            tokio::task::spawn_blocking(move || {
+                amdl_mux::decrypt_and_mux_hex(
+                    audio_key.key,
+                    audio_path,
+                    final_str,
+                    Some(video_key.key),
+                    Some(video_path),
+                    false,
+                    false,
+                    m4v_brand,
+                )
+            })
+            .await
+            .map_err(|e| ApiError::Invalid(format!("decrypt task panicked: {e}")))?
+            .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
+        }
+        MvPlan::FairPlay {
+            video_key,
+            audio_key,
+        } => {
+            let wrapper = ctx.wrapper.as_ref().expect("wrapper checked above");
+            let host = wrapper.decrypt_host.clone();
+            let port = wrapper.decrypt_port;
+            let track_id = media_id.clone();
+            tokio::task::spawn_blocking(move || {
+                amdl_mux::decrypt_and_mux_wrapper(
+                    host,
+                    port,
+                    track_id,
+                    audio_path,
+                    final_str,
+                    audio_key,
+                    Some(video_path),
+                    Some(video_key),
+                    false,
+                    m4v_brand,
+                )
+            })
+            .await
+            .map_err(|e| ApiError::Invalid(format!("decrypt task panicked: {e}")))?
+            .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
+        }
+    }
+    let _ = tokio::fs::remove_file(&video_staging).await;
+    let _ = tokio::fs::remove_file(&audio_staging).await;
+
+    let atoms = tags.to_atoms(cover_art.as_ref(), options.exclude_tags.as_deref());
+    if !atoms.is_empty() {
+        let path_clone = final_path.clone();
+        tokio::task::spawn_blocking(move || amdl_mux::apply_tags(&path_clone, &atoms))
+            .await
+            .map_err(|e| ApiError::Invalid(format!("tag task panicked: {e}")))?
+            .map_err(|e| ApiError::Invalid(format!("tagging failed: {e}")))?;
+    }
+
+    let bytes = tokio::fs::metadata(&final_path).await?.len();
+    Ok(DownloadedSong {
+        path: final_path,
+        meta,
+        codec: stream.video.codec.clone(),
+        segments: video_summary.segments + audio_summary.segments,
+        bytes,
+        synced_lyrics_path: None,
+        cover_path,
+        skipped_existing: false,
+        lyrics_only: false,
     })
 }
 
@@ -375,7 +844,7 @@ mod tests {
         assert_eq!(meta.disc_total, 1);
         assert_eq!(
             meta.artwork_url.as_deref(),
-            Some("https://is1-ssl.mzstatic.com/image/thumb/x/3000x3000bb.jpg")
+            Some("https://is1-ssl.mzstatic.com/image/thumb/x/{w}x{h}bb.jpg")
         );
     }
 
@@ -394,41 +863,6 @@ mod tests {
     fn rejects_payload_without_data() {
         let err = parse_song_meta(&json!({"data": []})).unwrap_err();
         assert!(err.to_string().contains("no data[0]"));
-    }
-
-    #[test]
-    fn builds_default_output_path() {
-        let meta = parse_song_meta(&sample_song()).unwrap();
-        let path = default_output_path(&meta, Path::new("/tmp/out"));
-        assert_eq!(
-            path,
-            PathBuf::from("/tmp/out/周杰伦/叶惠美/03 晴天.m4a")
-        );
-    }
-
-    #[test]
-    fn multi_disc_uses_disc_prefix() {
-        let mut song = sample_song();
-        song["data"][0]["relationships"]["albums"]["data"][0]["attributes"]["discCount"] = json!(2);
-        let meta = parse_song_meta(&song).unwrap();
-        let path = default_output_path(&meta, Path::new("/tmp/out"));
-        assert!(path.ends_with("1-03 晴天.m4a"), "{path:?}");
-    }
-
-    #[test]
-    fn no_album_falls_back_to_unknown_album() {
-        let mut song = sample_song();
-        song["data"][0]["attributes"]
-            .as_object_mut()
-            .unwrap()
-            .remove("albumName");
-        song["data"][0]["attributes"]
-            .as_object_mut()
-            .unwrap()
-            .remove("trackNumber");
-        let meta = parse_song_meta(&song).unwrap();
-        let path = default_output_path(&meta, Path::new("/tmp/out"));
-        assert_eq!(path, PathBuf::from("/tmp/out/周杰伦/Unknown Album/晴天.m4a"));
     }
 
     #[tokio::test]
@@ -461,7 +895,7 @@ mod tests {
 
         let out_dir = std::env::temp_dir().join(format!("amdl-hls-test-{}", uuid::Uuid::new_v4()));
         let out = out_dir.join("stream.m4a");
-        let summary = hls::download_stream(api.client(), &stream.stream_url, &out, 8, |_, _| {})
+        let summary = hls::download_stream(api.client(), &stream.stream_url, &out, 8, |_| {})
             .await
             .expect("hls download");
         println!(
@@ -480,10 +914,168 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out_dir);
     }
 
-    #[test]
-    fn sanitizes_illegal_characters() {
-        assert_eq!(sanitize_component("a/b:c*d?e\"f<g>h|i"), "a_b_c_d_e_f_g_h_i");
-        assert_eq!(sanitize_component("  name. "), "name");
-        assert_eq!(sanitize_component(""), "_");
+    #[tokio::test]
+    #[ignore = "requires AMDL_TEST_COOKIES and live Apple Music access"]
+    async fn live_song_requires_cdm_fails_before_download() {
+        let cookies =
+            PathBuf::from(std::env::var("AMDL_TEST_COOKIES").expect("set AMDL_TEST_COOKIES"));
+        let api = AppleMusicApi::create_from_netscape_cookies(&cookies, None, "en-US")
+            .await
+            .expect("create from cookies");
+        let search = api.get_search_results("Jay Chou", 1).await.expect("search");
+        let song_id = search["results"]["songs"]["data"][0]["id"]
+            .as_str()
+            .expect("song id")
+            .to_string();
+        let out_dir = std::env::temp_dir().join(format!("amdl-nocdm-{}", uuid::Uuid::new_v4()));
+        let options = DownloadOptions {
+            output_path: out_dir.to_string_lossy().to_string(),
+            overwrite: true,
+            ..Default::default()
+        };
+        let ctx = DownloadContext::default();
+        let req = DownloadRequest {
+            codec: SongCodec::AacWeb,
+            options: &options,
+            is_library: false,
+            playlist: None,
+        };
+        let err = download_song(&api, &ctx, &song_id, &req, |_| {})
+            .await
+            .expect_err("download without CDM must fail");
+        println!("no-cdm error: {err}");
+        assert!(err.to_string().contains("no CDM"), "{err}");
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AMDL_TEST_COOKIES, AMDL_TEST_WVD and live Apple Music access"]
+    async fn live_song_download_end_to_end_with_tags() {
+        let cookies =
+            PathBuf::from(std::env::var("AMDL_TEST_COOKIES").expect("set AMDL_TEST_COOKIES"));
+        let wvd = std::env::var("AMDL_TEST_WVD").expect("set AMDL_TEST_WVD to a .wvd file");
+        let api = AppleMusicApi::create_from_netscape_cookies(&cookies, None, "en-US")
+            .await
+            .expect("create from cookies");
+        let cdm = crate::widevine_cdm::WvdCdm::from_wvd_file(&wvd).expect("load wvd");
+        let ctx = DownloadContext {
+            cdm: Some(Arc::new(cdm)),
+            wrapper: None,
+        };
+        let search = api.get_search_results("Jay Chou", 1).await.expect("search");
+        let song_id = search["results"]["songs"]["data"][0]["id"]
+            .as_str()
+            .expect("song id")
+            .to_string();
+        let out_dir = std::env::temp_dir().join(format!("amdl-e2e-{}", uuid::Uuid::new_v4()));
+        let options = DownloadOptions {
+            output_path: out_dir.to_string_lossy().to_string(),
+            overwrite: true,
+            save_cover: true,
+            ..Default::default()
+        };
+        let req = DownloadRequest {
+            codec: SongCodec::AacWeb,
+            options: &options,
+            is_library: false,
+            playlist: None,
+        };
+        let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let progress_sink = Arc::clone(&progress);
+        let song = download_song(&api, &ctx, &song_id, &req, move |p| {
+            progress_sink.lock().expect("progress lock").push(p);
+        })
+        .await
+        .expect("download with CDM");
+        println!(
+            "downloaded {} bytes -> {} (segments={}, codec={}, lyrics={:?}, cover={:?})",
+            song.bytes,
+            song.path.display(),
+            song.segments,
+            song.codec,
+            song.synced_lyrics_path,
+            song.cover_path
+        );
+        let events = progress.lock().expect("progress lock");
+        println!("progress events: {}", events.len());
+        assert!(!events.is_empty(), "expected item progress callbacks");
+        assert_eq!(
+            events
+                .last()
+                .map(|p| (p.completed_segments, p.total_segments)),
+            Some((
+                events.last().unwrap().total_segments,
+                events.last().unwrap().total_segments
+            ))
+        );
+        assert!(song.path.exists());
+        assert!(song.bytes > 100_000);
+        let lrc = song
+            .synced_lyrics_path
+            .as_ref()
+            .expect("synced lyrics path");
+        assert!(lrc.exists());
+        let lyrics = std::fs::read_to_string(lrc).expect("read lrc");
+        assert!(lyrics.starts_with('['), "{lyrics}");
+        assert!(song.cover_path.as_ref().is_some_and(|p| p.exists()));
+        let tags = amdl_mux::read_tags(&song.path).expect("read tags");
+        let fourccs: Vec<&str> = tags.iter().map(|t| t.fourcc.as_str()).collect();
+        println!("tags: {fourccs:?}");
+        assert!(fourccs.contains(&"©nam"), "title tag missing");
+        assert!(fourccs.contains(&"©ART"), "artist tag missing");
+        assert!(fourccs.contains(&"covr"), "cover tag missing");
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AMDL_TEST_COOKIES and live Apple Music access"]
+    async fn live_song_metadata_tags_and_lyrics() {
+        let cookies =
+            PathBuf::from(std::env::var("AMDL_TEST_COOKIES").expect("set AMDL_TEST_COOKIES"));
+        let api = AppleMusicApi::create_from_netscape_cookies(&cookies, None, "en-US")
+            .await
+            .expect("create from cookies");
+        let search = api.get_search_results("Jay Chou", 1).await.expect("search");
+        let song_id = search["results"]["songs"]["data"][0]["id"]
+            .as_str()
+            .expect("song id")
+            .to_string();
+        let song = api.get_song(&song_id).await.expect("get_song");
+        let webplayback = api
+            .get_webplayback(&song_id, false)
+            .await
+            .expect("webplayback");
+        let metadata = asset_metadata(&webplayback).expect("asset metadata");
+        let tags = MediaTags::from_asset_metadata(metadata, None, "%Y-%m-%dT%H:%M:%SZ");
+        println!(
+            "tags: title={:?} artist={:?} album={:?} track={:?}/{:?}",
+            tags.title, tags.artist, tags.album, tags.track, tags.track_total
+        );
+        assert!(tags.title.is_some());
+        assert!(tags.album.is_some());
+        let ttml = lyrics_ttml_from_song(&song);
+        println!("ttml present: {}", ttml.is_some());
+        if let Some(ttml) = ttml {
+            let lyrics = parse_ttml(ttml, crate::enums::SyncedLyricsFormat::Lrc);
+            let synced = lyrics.synced.expect("synced lyrics");
+            assert!(synced.starts_with('['), "{synced}");
+            println!(
+                "lyrics: synced_lines={} unsynced_len={}",
+                synced.lines().count(),
+                lyrics.unsynced.map(|u| u.len()).unwrap_or(0)
+            );
+        }
+        let artwork = song
+            .pointer("/data/0/attributes/artwork/url")
+            .and_then(|v| v.as_str())
+            .expect("artwork");
+        let cover_url = cover::cover_url(artwork, 300, crate::enums::CoverFormat::Jpg);
+        let bytes = cover::fetch_cover(&api, &cover_url)
+            .await
+            .expect("cover fetch")
+            .expect("cover bytes");
+        println!("cover: {} bytes", bytes.len());
+        assert!(bytes.len() > 1000);
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8], "cover should be JPEG");
     }
 }

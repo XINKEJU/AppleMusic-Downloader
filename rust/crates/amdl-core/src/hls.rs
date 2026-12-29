@@ -41,6 +41,17 @@ pub struct MediaPlaylist {
     pub variants: Vec<(String, u64)>,
 }
 
+/// Progress snapshot emitted while a stream is downloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HlsProgress {
+    pub completed_segments: u64,
+    pub total_segments: u64,
+    pub downloaded_bytes: u64,
+    /// Total size when it could be determined up front (HEAD / byte ranges),
+    /// otherwise 0.
+    pub total_bytes: u64,
+}
+
 /// Result of a completed stream download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadSummary {
@@ -194,8 +205,7 @@ async fn fetch_bytes(
 
 /// Download an HLS stream (or a direct media file) to `output`.
 ///
-/// `on_progress(completed_segments, total_segments)` is called after each
-/// segment is written in order.
+/// `on_progress` is called after each segment is written in order.
 pub async fn download_stream<F>(
     client: &reqwest::Client,
     url: &str,
@@ -204,19 +214,57 @@ pub async fn download_stream<F>(
     on_progress: F,
 ) -> Result<DownloadSummary, ApiError>
 where
-    F: Fn(u64, u64) + Send + Sync,
+    F: Fn(HlsProgress) + Send + Sync,
 {
     download_stream_inner(client, url, output, concurrency.max(1), &on_progress, 0).await
 }
 
-async fn download_stream_inner(
+/// Best-effort total size: byte-range segments contribute their declared
+/// length, others are probed with a HEAD request. Returns `None` when any
+/// size is unknown so callers never show a misleading denominator.
+async fn estimate_total_bytes(
+    client: &reqwest::Client,
+    playlist: &MediaPlaylist,
+    init_bytes: u64,
+) -> Option<u64> {
+    let mut pending = futures_util::stream::FuturesUnordered::new();
+    for seg in &playlist.segments {
+        let uri = seg.uri.clone();
+        let range_len = seg.byte_range.map(|(len, _)| len);
+        pending.push(async move {
+            if let Some(len) = range_len {
+                return Some(len);
+            }
+            let resp = client
+                .head(&uri)
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.content_length()
+        });
+    }
+    let mut total = init_bytes;
+    while let Some(size) = pending.next().await {
+        total += size?;
+    }
+    Some(total)
+}
+
+async fn download_stream_inner<F>(
     client: &reqwest::Client,
     url: &str,
     output: &Path,
     concurrency: usize,
-    on_progress: &(dyn Fn(u64, u64) + Send + Sync),
+    on_progress: &F,
     depth: usize,
-) -> Result<DownloadSummary, ApiError> {
+) -> Result<DownloadSummary, ApiError>
+where
+    F: Fn(HlsProgress) + Send + Sync + ?Sized,
+{
     let resp = client.get(url).send().await?;
     let status = resp.status();
     if !status.is_success() {
@@ -233,9 +281,16 @@ async fn download_stream_inner(
             tokio::fs::create_dir_all(parent).await?;
         }
         tokio::fs::write(output, &body).await?;
+        let bytes = body.len() as u64;
+        on_progress(HlsProgress {
+            completed_segments: 1,
+            total_segments: 1,
+            downloaded_bytes: bytes,
+            total_bytes: bytes,
+        });
         return Ok(DownloadSummary {
             segments: 1,
-            bytes: body.len() as u64,
+            bytes,
             playlist: false,
         });
     }
@@ -289,9 +344,7 @@ async fn download_stream_inner(
                         key_bytes.insert(uri.clone(), k);
                     }
                 } else {
-                    return Err(ApiError::Invalid(
-                        "hls: AES-128 key without URI".into(),
-                    ));
+                    return Err(ApiError::Invalid("hls: AES-128 key without URI".into()));
                 }
             }
         }
@@ -303,6 +356,10 @@ async fn download_stream_inner(
     };
 
     let total = playlist.segments.len() as u64;
+    let init_len = init_data.as_ref().map(|d| d.len() as u64).unwrap_or(0);
+    let total_bytes = estimate_total_bytes(client, &playlist, init_len)
+        .await
+        .unwrap_or(0);
     let key_bytes = Arc::new(key_bytes);
     let mut file = tokio::fs::File::create(output).await?;
     let mut written = 0u64;
@@ -344,7 +401,12 @@ async fn download_stream_inner(
         file.write_all(&data).await?;
         written += data.len() as u64;
         completed += 1;
-        on_progress(completed, total);
+        on_progress(HlsProgress {
+            completed_segments: completed,
+            total_segments: total,
+            downloaded_bytes: written,
+            total_bytes,
+        });
     }
     file.flush().await?;
 
@@ -386,10 +448,7 @@ seg2.m4s\n\
         assert_eq!(p.segments[1].sequence, 1);
         let key = p.segments[0].key.as_ref().unwrap();
         assert_eq!(key.method, "SAMPLE-AES-CTR");
-        assert_eq!(
-            key.uri.as_deref(),
-            Some("data:;base64,AAAA"),
-        );
+        assert_eq!(key.uri.as_deref(), Some("data:;base64,AAAA"),);
     }
 
     #[test]

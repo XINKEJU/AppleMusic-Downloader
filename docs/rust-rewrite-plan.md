@@ -38,13 +38,13 @@ rust/
 | `server.py` | 787 | `amdl-server/src/lib.rs` | ✅ 路由与鉴权/同源校验已移植；依赖下载进度为占位 |
 | `cli.py` | 185 | `amdl-cli/src/main.rs` | ✅ `serve`/`download`/`version`/`paths` 已可用（`download` 走原生引擎） |
 | `cookies.txt` 解析 | — | `amdl-core/src/cookies.rs` | ✅ 已完成（Netscape 格式、`#HttpOnly_` 前缀、浮点过期时间） |
-| `core_downloader.py` | 1506 | `amdl-core/src/download.rs` + `engine.rs` | 🟡 单曲链路已通（元数据→取流→HLS→解密封装）；专辑/歌单/歌词/封面/标签待做 |
+| `core_downloader.py` | 1506 | `amdl-core/src/download.rs` + `engine.rs` + `collection.rs` + `duration.rs` + `playlist.rs` | ✅ 单曲/专辑/歌单/音乐视频链路、标签/歌词/封面、重试、时长校验、`.m3u8` 歌单、`item_progress` 实时进度；转码与依赖管理归 M4 |
 | `dependency_manager.py`（下载/解压） | 663 | `amdl-core/src/deps/`（待建） | ⬜ 未开始 |
 | `desktop_entry.py` + pywebview | 141 | `amdl-app`（Tauri 2） | ⬜ 未开始 |
 | gamdl `api/apple_music.py` | 789 | `amdl-core/src/apple_music.rs` | ✅ 已完成（真实账号联调通过） |
 | gamdl `api/wrapper.py` | 178 | `amdl-core/src/wrapper.rs` | ✅ 已完成（含 2FA 登录，mock 测试覆盖） |
-| gamdl `interface/*` | ~1800 | `amdl-core/src/interface.rs` + `m3u8.rs` + `cookies.rs` + `itunes.rs` + `widevine_cdm.rs` | 🟡 取流已完成（web/non-web/library，实测 aac-web 与 ALAC）；Widevine CDM 已接入 `widevine 0.2.0`（`.wvd` 待实测） |
-| gamdl `downloader/*`（含 ammuxer） | ~1800 + 3639 Rust | `amdl-core/src/hls.rs` + `download.rs` + `amdl-mux` | 🟡 HLS 下载器与 ammuxer 迁入已完成（纯 Rust，10 项 mux 测试 + 7 项 HLS 测试 + 真实 CDN 实测 28 段/18.3 MB）；标签/封面/歌词/专辑歌单遍历待做 |
+| gamdl `interface/*` | ~1800 | `amdl-core/src/interface.rs` + `m3u8.rs` + `cookies.rs` + `itunes.rs` + `widevine_cdm.rs` + `lyrics.rs` + `cover.rs` + `tagging.rs` + `template.rs` | ✅ 取流（web/non-web/library/音乐视频视频+音频轨选择）、TTML 歌词转 LRC/SRT/TTML、封面、标签映射、路径模板；Widevine CDM 已接入 `widevine 0.2.0`（真 `.wvd` 待实测） |
+| gamdl `downloader/*`（含 ammuxer） | ~1800 + 3639 Rust | `amdl-core/src/hls.rs` + `download.rs` + `amdl-mux`（含 `tags.rs`） | ✅ HLS 下载器（含字节进度与总大小估算）、ammuxer 迁入、纯 Rust MP4 `ilst` 标签写入（含 `stco/co64` 偏移修补）；真实 CDN 实测 28 段/18.3 MB，标签/歌词/封面/专辑歌单/音乐视频取流真网验证通过 |
 
 ## 4. 阶段计划
 
@@ -57,14 +57,23 @@ rust/
   - `amdl-core/src/download.rs`：`download_song` 全链路（元数据 → 码流选择 → 下载前解密条件预检 → HLS → Widevine/FairPlay 解密 → 封装），默认路径模板 `{album_artist}/{album}/{track:02d} {title}.m4a`（多碟 `{disc}-{track:02d}`，无专辑回落 `Unknown Album`）。
   - `amdl-core/src/engine.rs`：`NativeExecutor` 实现 `DownloadExecutor`，识别单曲 URL/裸 id（含 `?i=` 优先），接入 `amdl serve` 与 `amdl download`。
   - 实测：真实 CDN 下载 `aac-web` 流 28 段 / 18.3 MB，产物含 `ftyp`+`moov`+`moof`；CLI 用真实 cookies 跑通认证与取流，并在缺少 `.wvd` 时于下载前快速失败。
-  - 待办：真实 `.wvd` 跑通解密端到端；封面/歌词/标签写入；专辑/歌单/音乐视频遍历。
+  - **M3 尾巴（已完成）**：
+    - `amdl-mux/src/tags.rs`：纯 Rust MP4 `udta/meta/ilst` 写入与回读（`TagAtom`/`build_ilst`/`apply_tags`/`read_tags`），`moov` 增长时按增量修补 `stco`/`co64`，临时文件 + `rename` 原子落盘；5 项单测。
+    - `amdl-core/src/lyrics.rs`：TTML → LRC（10 ms 半入舍入）/SRT/TTML，处理 `quick-xml 0.43` 的 `GeneralRef` 实体事件与嵌套 `span`；7 项单测。
+    - `amdl-core/src/tagging.rs` + `template.rs` + `cover.rs`：28 个字段的 `MediaTags`、iTunes atom 映射与 `exclude_tags`、`{field:02d}` 模板/字符清洗/截断/回退名、封面 URL 重写与 404 容忍。
+    - `amdl-core/src/collection.rs`：URL 分类（歌曲/专辑/歌单/音乐视频/资料库，含 `?i=` 与 `pl.`/`p.`/`l.`/`i.` 形式）、专辑与歌单遍历、歌单 `next` 分页（游标去重、`trackCount` 完整性校验）。
+    - `amdl-core/src/playlist.rs`：`.m3u8` 歌单写入（`#EXTM3U` 头、按 `playlist_track` 空位、相对路径正斜杠、乱序合并）。
+    - `amdl-core/src/duration.rs`：已存在文件用 `ffprobe` 校验时长（±2 s 容差；不可校验视为失败、不完整则删除重下）。
+    - 音乐视频：`m3u8.rs` 支持 `#EXT-X-MEDIA` 与 `RESOLUTION`；`interface.rs` 按 `avc1`/`hvc1` 与分辨率选视频轨、按 `audio-stereo-256/128/…` 选音频轨并分别提取 PSSH/FairPlay key；`download.rs::download_music_video` 下载双轨、解密、`decrypt_and_mux_*` 封装并写标签。
+    - `engine.rs`：按 URL 类型分派、`buffer_unordered` 并发受 `max_concurrent_downloads` 限制、每曲 3 次重试（1.5 s，仅网络/5xx/429 重试，配置类错误快速失败）、`item_progress` 广播 `title/percent/downloaded_bytes/total_bytes`、完成事件与 `.m3u8` 收尾写入。
+    - 真网验证（`AMDL_TEST_COOKIES`）：`live_song_metadata_tags_and_lyrics`（标签/42 行 LRC/38 KB 封面）、`live_album_and_playlist_traversal`（叶惠美 11 曲；歌单 33 曲分页校验）、`live_music_video_stream_info`（`avc1.640028` 1080p + `audio-stereo-256`，PSSH 与 FairPlay key 均存在）、`live_song_requires_cdm_fails_before_download`（无 `.wvd` 在下载前快速失败）。`live_song_download_end_to_end_with_tags` 需 `AMDL_TEST_WVD`，本机无设备文件未执行。
 - **M4 转码与依赖管理**：FFmpeg 子进程封装、子进程终止注册表、依赖检测/下载/校验（SHA-256）、`N_m3u8DL-RE` 与 `MP4Box` 可选路径。
 - **M5 桌面壳与前端**：Tauri 2 窗口、文件选择对话框、系统托盘、自动更新；前端对接验证（WS 消息格式已对齐）。
 - **M6 打包与发布**：GitHub Actions 交叉编译（macOS arm64/x64、Windows、Linux）、体积与启动基准对比、v3.0 发布。
 
 ## 5. 关键风险与取舍
 
-1. **Widevine CDM（已选 GPL-3.0 路线）**：`amdl-core` 已依赖 `widevine 0.2.0`（GPL-3.0，传递依赖 `widevine-proto`），与现状 Python 版依赖 GPL 的 `pywidevine` 一致。**遗留动作**：发布 v3.0 前需把仓库 `LICENSE` 从 Unlicense 调整为 GPL-3.0（或附明确声明），否则分发二进制与许可文本不一致。若日后需回到宽松许可，替换点是 `widevine_cdm.rs`（`WidevineCdm` trait 已隔离，其余模块不受影响）。
+1. **Widevine CDM（已选 GPL-3.0 路线）**：`amdl-core` 已依赖 `widevine 0.2.0`（GPL-3.0，传递依赖 `widevine-proto`），与现状 Python 版依赖 GPL 的 `pywidevine` 一致。**遗留动作（发布 v3.0 前必须决策）**：仓库 `LICENSE` 为 Unlicense、`rust/Cargo.toml` 声明 MIT、`widevine` 为 GPL-3.0，三者对分发二进制不能同时成立；已新增 `rust/THIRD_PARTY_NOTICES.md` 记录依赖与三种处理选项（整体改 GPL-3.0 / 将 `widevine` 改为默认关闭的可选 feature / 仅分发源码），待项目所有者确认后落地。若日后需回到宽松许可，替换点是 `widevine_cdm.rs`（`WidevineCdm` trait 已隔离，其余模块不受影响）。
 2. **实测踩坑（已修）**：`webplayback` 端点对 User-Agent 敏感——缺省 UA 返回 `failureType: 5002`，需带 `python-httpx/0.29.0`（或浏览器 UA）；短 PSSH（`data:;base64,...` 仅 16 字节 key id）需按 `WidevinePsshData` 手工编码（字段 1 varint=1，字段 2 bytes=key id）。
 3. **yt-dlp 不可整体重写**：原项目用 yt-dlp 做 HLS 分段下载，Rust 侧用 `reqwest` + 自写 HLS 下载器替代；不追求兼容 yt-dlp 的 extractor 生态。
 4. **Wrapper v2 服务**：外部依赖（`127.0.0.1:10020`，API 版本 `0.0.2`），Rust 只做 HTTP 客户端，协议简单、风险低。
@@ -82,8 +91,17 @@ rust/
 
 ```bash
 cd rust
-cargo test                                  # 20 项单元测试
+cargo test --workspace                      # 116 项单元测试（core 97 + mux 15 + server 4）
+AMDL_TEST_COOKIES=/path/to/cookies.txt cargo test -p amdl-core -- --ignored   # 9 项真网测试（其中 2 项另需 AMDL_TEST_WVD）
 cargo run -p amdl-cli -- version            # amdl 2.5.2
 cargo run -p amdl-cli -- paths              # 查看数据目录解析
-cargo run -p amdl-cli -- serve --port 8000  # 启动 HTTP/WS 服务（当前为 StubExecutor）
+cargo run -p amdl-cli -- serve --port 8000  # 启动 HTTP/WS 服务（NativeExecutor）
+cargo run -p amdl-cli -- download "<歌曲/专辑/歌单/音乐视频 URL>" --cookies <cookies.txt> --output ./out
 ```
+
+### 已知未闭环项
+
+- 真实 `.wvd` 端到端解密：本机无设备文件，`live_song_download_end_to_end_with_tags` 与 `live_widevine_license_exchange` 已就绪待有设备时执行。
+- FairPlay Wrapper 路径（`WrapperApi` + `decrypt_and_mux_wrapper`）未真网联调（MV 已接入该分支）。
+- 艺人页（`/artist/`）与 `post`（上传视频）URL 尚未支持，会返回明确错误。
+- `audio_format` / `video_format` 转码、依赖下载管理与子进程终止归 M4；Tauri 壳与打包归 M5/M6。

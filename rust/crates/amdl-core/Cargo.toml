@@ -21,3 +21,4 @@ amdl-mux = { path = "../amdl-mux" }
 futures-util.workspace = true
 aes = "0.8"
 cbc = { version = "0.1", features = ["block-padding"] }
+quick-xml = "0.43.0"

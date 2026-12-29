@@ -15,8 +15,10 @@ pub mod error;
 pub mod media;
 pub mod mp4;
 pub mod mux;
+pub mod tags;
 
 pub use decrypt::WrapperDecryptSession;
 pub use error::{MuxError, MuxResult};
 pub use media::{decrypt_and_mux_hex, decrypt_and_mux_wrapper};
 pub use mux::mux_decrypted_mp4_tracks;
+pub use tags::{apply_tags, build_ilst, read_tags, PictureFormat, RawTag, TagAtom, TagValue};

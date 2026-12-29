@@ -145,7 +145,9 @@ impl AppleMusicApi {
             None => Self::get_token().await?,
         };
         let account_info = match &media_user_token {
-            Some(mut_token) => Some(Self::get_account_info(&token, mut_token, "subscription").await?),
+            Some(mut_token) => {
+                Some(Self::get_account_info(&token, mut_token, "subscription").await?)
+            }
             None => None,
         };
         let storefront = account_info
@@ -198,8 +200,9 @@ impl AppleMusicApi {
         storefront: Option<&str>,
         language: &str,
     ) -> Result<Self, ApiError> {
-        let media_user_token = cookies::read_media_user_token(cookies_path)
-            .map_err(|e| ApiError::Invalid(format!("\"media-user-token\" cookie not found: {e}")))?;
+        let media_user_token = cookies::read_media_user_token(cookies_path).map_err(|e| {
+            ApiError::Invalid(format!("\"media-user-token\" cookie not found: {e}"))
+        })?;
         Self::create(storefront, language, None, Some(media_user_token)).await
     }
 
@@ -208,12 +211,12 @@ impl AppleMusicApi {
         storefront: Option<&str>,
         language: &str,
     ) -> Result<Self, ApiError> {
-        let media_user_token = wrapper
-            .music_user_token()
-            .ok_or_else(|| ApiError::Response("Wrapper account info is missing auth tokens".into()))?;
-        let token = wrapper
-            .dev_token()
-            .ok_or_else(|| ApiError::Response("Wrapper account info is missing auth tokens".into()))?;
+        let media_user_token = wrapper.music_user_token().ok_or_else(|| {
+            ApiError::Response("Wrapper account info is missing auth tokens".into())
+        })?;
+        let token = wrapper.dev_token().ok_or_else(|| {
+            ApiError::Response("Wrapper account info is missing auth tokens".into())
+        })?;
         Self::create(
             storefront,
             language,
@@ -274,7 +277,10 @@ impl AppleMusicApi {
         }
         let body: Value = resp.json().await?;
         if let Some(errors) = body.get("errors") {
-            return Err(ApiError::response("Error fetching from AMP API", Some(errors)));
+            return Err(ApiError::response(
+                "Error fetching from AMP API",
+                Some(errors),
+            ));
         }
         Ok(body)
     }
@@ -296,7 +302,10 @@ impl AppleMusicApi {
         );
         self.amp_request(
             &uri,
-            &[("extend", "extendedAssetUrls".into()), ("include", "lyrics,albums".into())],
+            &[
+                ("extend", "extendedAssetUrls".into()),
+                ("include", "lyrics,albums".into()),
+            ],
         )
         .await
     }
@@ -309,7 +318,8 @@ impl AppleMusicApi {
                 ("music_video_id", music_video_id),
             ],
         );
-        self.amp_request(&uri, &[("include", "albums".into())]).await
+        self.amp_request(&uri, &[("include", "albums".into())])
+            .await
     }
 
     pub async fn get_uploaded_video(&self, uploaded_video_id: &str) -> Result<Value, ApiError> {
@@ -339,7 +349,10 @@ impl AppleMusicApi {
     ) -> Result<Value, ApiError> {
         let uri = Self::fill_uri(
             PLAYLIST_URI,
-            &[("storefront", &self.storefront), ("playlist_id", playlist_id)],
+            &[
+                ("storefront", &self.storefront),
+                ("playlist_id", playlist_id),
+            ],
         );
         self.amp_request(
             &uri,
@@ -374,7 +387,8 @@ impl AppleMusicApi {
 
     pub async fn get_library_song(&self, song_id: &str) -> Result<Value, ApiError> {
         let uri = Self::fill_uri(LIBRARY_SONG_URI, &[("song_id", song_id)]);
-        self.amp_request(&uri, &[("include", "catalog".into())]).await
+        self.amp_request(&uri, &[("include", "catalog".into())])
+            .await
     }
 
     pub async fn get_library_music_video(&self, music_video_id: &str) -> Result<Value, ApiError> {
@@ -382,17 +396,20 @@ impl AppleMusicApi {
             LIBRARY_MUSIC_VIDEO_URI,
             &[("music_video_id", music_video_id)],
         );
-        self.amp_request(&uri, &[("include", "catalog".into())]).await
+        self.amp_request(&uri, &[("include", "catalog".into())])
+            .await
     }
 
     pub async fn get_library_album(&self, album_id: &str) -> Result<Value, ApiError> {
         let uri = Self::fill_uri(LIBRARY_ALBUM_URI, &[("album_id", album_id)]);
-        self.amp_request(&uri, &[("include", "catalog".into())]).await
+        self.amp_request(&uri, &[("include", "catalog".into())])
+            .await
     }
 
     pub async fn get_library_playlist(&self, playlist_id: &str) -> Result<Value, ApiError> {
         let uri = Self::fill_uri(LIBRARY_PLAYLIST_URI, &[("playlist_id", playlist_id)]);
-        self.amp_request(&uri, &[("include", "catalog".into())]).await
+        self.amp_request(&uri, &[("include", "catalog".into())])
+            .await
     }
 
     pub async fn get_library_songs(&self, limit: u32) -> Result<Value, ApiError> {
@@ -434,7 +451,10 @@ impl AppleMusicApi {
             &[
                 ("term", query.to_string()),
                 ("limit", limit.to_string()),
-                ("types", "songs,music-videos,albums,playlists,artists".into()),
+                (
+                    "types",
+                    "songs,music-videos,albums,playlists,artists".into(),
+                ),
             ],
         )
         .await
@@ -465,8 +485,8 @@ impl AppleMusicApi {
         let Some(next_uri) = next_uri else {
             return Ok(None);
         };
-        let href = url::Url::parse(href_uri)
-            .map_err(|e| ApiError::Invalid(format!("bad href: {e}")))?;
+        let href =
+            url::Url::parse(href_uri).map_err(|e| ApiError::Invalid(format!("bad href: {e}")))?;
         let next = url::Url::parse(next_uri)
             .map_err(|e| ApiError::Invalid(format!("bad next uri: {e}")))?;
 
@@ -491,6 +511,26 @@ impl AppleMusicApi {
             .collect();
         let data = self.amp_request(next.path(), &borrowed).await?;
         Ok(Some(data))
+    }
+
+    /// Follow a playlist `next` URI exactly as Apple supplied it.
+    pub async fn get_playlist_page(&self, next_uri: &str) -> Result<Value, ApiError> {
+        let parsed = url::Url::parse(next_uri)
+            .map_err(|e| ApiError::Invalid(format!("invalid playlist next URI: {e}")))?;
+        if parsed.path().is_empty() {
+            return Err(ApiError::Invalid(format!(
+                "invalid playlist next URI: {next_uri}"
+            )));
+        }
+        let params: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let borrowed: Vec<(&str, String)> = params
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        self.amp_request(parsed.path(), &borrowed).await
     }
 
     /// Fetch webplayback assets (HLS URLs + flavors) for a track.
@@ -523,7 +563,10 @@ impl AppleMusicApi {
         }
         let playback: Value = resp.json().await?;
         if let Some(dialog) = playback.get("dialog") {
-            return Err(ApiError::response("Error fetching webplayback data", Some(dialog)));
+            return Err(ApiError::response(
+                "Error fetching webplayback data",
+                Some(dialog),
+            ));
         }
         Ok(playback)
     }
@@ -588,10 +631,8 @@ mod tests {
 
     #[test]
     fn fills_uri_templates() {
-        let uri = AppleMusicApi::fill_uri(
-            SONG_URI,
-            &[("storefront", "us"), ("song_id", "1440833098")],
-        );
+        let uri =
+            AppleMusicApi::fill_uri(SONG_URI, &[("storefront", "us"), ("song_id", "1440833098")]);
         assert_eq!(uri, "/v1/catalog/us/songs/1440833098");
     }
 
@@ -599,7 +640,10 @@ mod tests {
     #[ignore = "hits the live music.apple.com homepage"]
     async fn scrapes_live_developer_token() {
         let token = AppleMusicApi::get_token().await.expect("token scrape");
-        assert!(token.starts_with("eyJ"), "token should be a JWT, got {token}");
+        assert!(
+            token.starts_with("eyJ"),
+            "token should be a JWT, got {token}"
+        );
         assert_eq!(token.split('.').count(), 3);
     }
 

@@ -5,20 +5,27 @@
 //! incrementally; see `docs/rust-rewrite-plan.md` for the module map.
 
 pub mod apple_music;
+pub mod collection;
 pub mod converter;
 pub mod cookies;
+pub mod cover;
 pub mod download;
+pub mod duration;
 pub mod engine;
 pub mod enums;
 pub mod error;
 pub mod hls;
 pub mod interface;
 pub mod itunes;
+pub mod lyrics;
 pub mod m3u8;
 pub mod options;
 pub mod paths;
+pub mod playlist;
 pub mod settings;
+pub mod tagging;
 pub mod task;
+pub mod template;
 pub mod widevine_cdm;
 pub mod wrapper;
 

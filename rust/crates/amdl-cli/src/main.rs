@@ -30,7 +30,7 @@ enum Commands {
     },
     /// Download songs directly from the command line.
     Download {
-        /// Apple Music song URLs or numeric catalog song ids.
+        /// Apple Music URLs (song/album/playlist/music-video) or numeric song ids.
         #[arg(required = true)]
         urls: Vec<String>,
         /// Output directory (defaults to the configured output_path).

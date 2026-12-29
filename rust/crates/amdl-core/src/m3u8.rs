@@ -8,6 +8,17 @@ pub struct Variant {
     pub codecs: Option<String>,
     pub bandwidth: Option<u64>,
     pub average_bandwidth: Option<u64>,
+    /// `RESOLUTION=WxH` when present (music-video variants).
+    pub resolution: Option<(u32, u32)>,
+}
+
+/// `#EXT-X-MEDIA` entry (rendition such as an alternate audio track).
+#[derive(Debug, Clone, Default)]
+pub struct Media {
+    pub media_type: Option<String>,
+    pub group_id: Option<String>,
+    pub name: Option<String>,
+    pub uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -20,8 +31,14 @@ pub struct Key {
 #[derive(Debug, Clone, Default)]
 pub struct M3u8 {
     pub variants: Vec<Variant>,
+    pub media: Vec<Media>,
     pub keys: Vec<Key>,
     pub segments: Vec<String>,
+}
+
+fn parse_resolution(raw: &str) -> Option<(u32, u32)> {
+    let (w, h) = raw.split_once(['x', 'X'])?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
 }
 
 /// Parse an attribute list such as `AUDIO="audio-stereo-256",CODECS="mp4a.40.2"`.
@@ -44,7 +61,7 @@ pub fn parse_attributes(raw: &str) -> Vec<(String, String)> {
             continue;
         }
         i += 1; // skip '='
-        // value
+                // value
         let value;
         if i < len && bytes[i] == b'"' {
             i += 1;
@@ -101,6 +118,15 @@ pub fn parse(content: &str) -> M3u8 {
                 codecs: attr(&attrs, "CODECS").map(|s| s.to_string()),
                 bandwidth: attr(&attrs, "BANDWIDTH").and_then(|s| s.parse().ok()),
                 average_bandwidth: attr(&attrs, "AVERAGE-BANDWIDTH").and_then(|s| s.parse().ok()),
+                resolution: attr(&attrs, "RESOLUTION").and_then(parse_resolution),
+            });
+        } else if let Some(rest) = line.strip_prefix("#EXT-X-MEDIA:") {
+            let attrs = parse_attributes(rest);
+            out.media.push(Media {
+                media_type: attr(&attrs, "TYPE").map(|s| s.to_string()),
+                group_id: attr(&attrs, "GROUP-ID").map(|s| s.to_string()),
+                name: attr(&attrs, "NAME").map(|s| s.to_string()),
+                uri: attr(&attrs, "URI").map(|s| s.to_string()),
             });
         } else if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
             let attrs = parse_attributes(rest);
@@ -150,6 +176,25 @@ audio_alac.m3u8\n";
     }
 
     #[test]
+    fn parses_music_video_master_playlist() {
+        let content = "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256\",NAME=\"English\",URI=\"audio_256.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-128\",NAME=\"English\",URI=\"audio_128.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\",AUDIO=\"audio-stereo-256\"\n\
+video_1080p.m3u8\n";
+        let m = parse(content);
+        assert_eq!(m.media.len(), 2);
+        assert_eq!(m.media[0].group_id.as_deref(), Some("audio-stereo-256"));
+        assert_eq!(m.media[0].uri.as_deref(), Some("audio_256.m3u8"));
+        assert_eq!(m.variants.len(), 1);
+        assert_eq!(m.variants[0].resolution, Some((1920, 1080)));
+        assert_eq!(
+            m.variants[0].codecs.as_deref(),
+            Some("avc1.640028,mp4a.40.2")
+        );
+    }
+
+    #[test]
     fn parses_drm_keys() {
         let content = "#EXTM3U\n\
 #EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://key\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n\
@@ -157,7 +202,10 @@ audio_alac.m3u8\n";
 seg1.m4s\n";
         let m = parse(content);
         assert_eq!(m.keys.len(), 2);
-        assert_eq!(m.keys[0].keyformat.as_deref(), Some("com.apple.streamingkeydelivery"));
+        assert_eq!(
+            m.keys[0].keyformat.as_deref(),
+            Some("com.apple.streamingkeydelivery")
+        );
         assert_eq!(m.keys[0].uri.as_deref(), Some("skd://key"));
         assert_eq!(
             m.keys[1].keyformat.as_deref(),

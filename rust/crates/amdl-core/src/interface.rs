@@ -7,7 +7,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::apple_music::AppleMusicApi;
-use crate::enums::SongCodec;
+use crate::enums::{MusicVideoCodec, SongCodec};
 use crate::error::ApiError;
 use crate::m3u8;
 
@@ -15,7 +15,8 @@ pub const WIDEVINE_KEYFORMAT: &str = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d2
 pub const PLAYREADY_KEYFORMAT: &str = "com.microsoft.playready";
 pub const FAIRPLAY_KEYFORMAT: &str = "com.apple.streamingkeydelivery";
 
-const WIDEVINE_DEFAULT_KEY: &str = "data:text/plain;base64,AAAAOHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABgSEAAAAAA";
+const WIDEVINE_DEFAULT_KEY: &str =
+    "data:text/plain;base64,AAAAOHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABgSEAAAAAA";
 const PLAYREADY_DEFAULT_KEY: &str = "data:text/plain;charset=UTF-16;base64,vgEAAAEAAQC0ATwA";
 const FAIRPLAY_DEFAULT_KEY: &str = "skd://itunes.apple.com/P000000000/s1/e1";
 
@@ -90,7 +91,10 @@ fn drm_default_uri(keyformat: Option<&str>) -> Option<&'static str> {
 
 /// Find the first `#EXT-X-KEY` URI for `keyformat` that is not the Apple
 /// placeholder value. `None` matches keys without a `KEYFORMAT` attribute.
-pub fn get_drm_uri_from_m3u8_keys(playlist: &m3u8::M3u8, keyformat: Option<&str>) -> Option<String> {
+pub fn get_drm_uri_from_m3u8_keys(
+    playlist: &m3u8::M3u8,
+    keyformat: Option<&str>,
+) -> Option<String> {
     let default_uri = drm_default_uri(keyformat);
     playlist
         .keys
@@ -135,7 +139,11 @@ fn pick_nonenhanced_variant<'a>(
     playlist
         .variants
         .iter()
-        .filter(|v| v.codecs.as_deref().is_some_and(|c| codec_values.contains(&c)))
+        .filter(|v| {
+            v.codecs
+                .as_deref()
+                .is_some_and(|c| codec_values.contains(&c))
+        })
         .max_by_key(|v| v.average_bandwidth.unwrap_or(0))
 }
 
@@ -185,7 +193,10 @@ async fn get_m3u8_master_url_from_assets(
         .get("results")
         .and_then(|r| r.get("assets"))
         .and_then(|a| a.as_array())
-        .and_then(|arr| arr.iter().find_map(|a| a.get("url").and_then(|u| u.as_str())))
+        .and_then(|arr| {
+            arr.iter()
+                .find_map(|a| a.get("url").and_then(|u| u.as_str()))
+        })
         .map(|u| switch_m3u8_master_url_to_default(u));
     Ok(url)
 }
@@ -239,7 +250,10 @@ async fn get_web_stream_info(
 
     let use_cenc = codec_is_cenc(codec);
     let mut info = StreamInfo {
-        media_id: song.get("songId").and_then(|s| s.as_str()).map(|s| s.to_string()),
+        media_id: song
+            .get("songId")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string()),
         stream_url: stream_url.to_string(),
         codec: flavor.to_string(),
         widevine_pssh: None,
@@ -253,8 +267,8 @@ async fn get_web_stream_info(
 
     if use_cenc {
         let untyped = get_drm_uri_from_m3u8_keys(&media, None);
-        info.widevine_pssh =
-            get_drm_uri_from_m3u8_keys(&media, Some(WIDEVINE_KEYFORMAT)).or_else(|| untyped.clone());
+        info.widevine_pssh = get_drm_uri_from_m3u8_keys(&media, Some(WIDEVINE_KEYFORMAT))
+            .or_else(|| untyped.clone());
         info.playready_pssh =
             get_drm_uri_from_m3u8_keys(&media, Some(PLAYREADY_KEYFORMAT)).or(untyped);
     } else {
@@ -269,7 +283,10 @@ fn get_library_stream_info(webplayback: &Value) -> Option<StreamInfo> {
     let asset = assets.first()?;
     let stream_url = asset.get("URL")?.as_str()?.to_string();
     Some(StreamInfo {
-        media_id: song.get("songId").and_then(|s| s.as_str()).map(|s| s.to_string()),
+        media_id: song
+            .get("songId")
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string()),
         stream_url,
         codec: String::new(),
         widevine_pssh: None,
@@ -348,6 +365,149 @@ pub async fn get_stream_info(
     )))
 }
 
+// ── Music videos ────────────────────────────────────────────────────────
+
+/// Audio rendition priority for music-video masters (gamdl parity).
+const MUSIC_VIDEO_STEREO_AUDIO_PRIORITY: &[&str] = &[
+    "audio-stereo-256",
+    "audio-stereo-128",
+    "audio-HE-stereo-64",
+    "audio-HE2-stereo-32",
+];
+
+/// Resolved video + audio tracks for a music video.
+#[derive(Debug, Clone)]
+pub struct StreamInfoAv {
+    pub video: StreamInfo,
+    pub audio: StreamInfo,
+    pub file_format: MediaFileFormat,
+}
+
+fn music_video_fourcc(codec: MusicVideoCodec) -> Option<&'static str> {
+    match codec {
+        MusicVideoCodec::H264 => Some("avc1"),
+        MusicVideoCodec::H265 => Some("hvc1"),
+        MusicVideoCodec::Ask => None,
+    }
+}
+
+/// Pick the video variant closest to `target_height` (gamdl's sort key:
+/// prefer not exceeding the target, then closest height, then highest
+/// resolution and bandwidth).
+pub fn pick_video_variant<'a>(
+    playlist: &'a m3u8::M3u8,
+    codec: MusicVideoCodec,
+    target_height: u32,
+) -> Option<&'a m3u8::Variant> {
+    let fourcc = music_video_fourcc(codec);
+    let mut candidates: Vec<&m3u8::Variant> = playlist
+        .variants
+        .iter()
+        .filter(|v| match (fourcc, v.codecs.as_deref()) {
+            (Some(prefix), Some(codecs)) => codecs
+                .split(',')
+                .any(|part| part.trim().starts_with(prefix)),
+            (Some(_), None) => false,
+            (None, _) => true,
+        })
+        .collect();
+    candidates.sort_by_key(|v| {
+        let height = v.resolution.map(|(_, h)| h).unwrap_or(0);
+        (
+            height > target_height,
+            height.abs_diff(target_height),
+            std::cmp::Reverse(height),
+            std::cmp::Reverse(v.bandwidth.unwrap_or(0)),
+        )
+    });
+    candidates.into_iter().next()
+}
+
+/// Pick the best stereo audio rendition advertised in the master playlist.
+pub fn pick_audio_media(playlist: &m3u8::M3u8) -> Option<&m3u8::Media> {
+    MUSIC_VIDEO_STEREO_AUDIO_PRIORITY.iter().find_map(|group| {
+        playlist.media.iter().find(|m| {
+            m.group_id.as_deref() == Some(*group) && m.uri.as_deref().is_some_and(|u| !u.is_empty())
+        })
+    })
+}
+
+fn resolve_hls_url(base: &str, uri: &str) -> String {
+    url::Url::parse(base)
+        .and_then(|b| b.join(uri))
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| uri.to_string())
+}
+
+async fn music_video_track_stream_info(
+    api: &AppleMusicApi,
+    stream_url: &str,
+    codec: String,
+) -> Result<StreamInfo, ApiError> {
+    let text = api.fetch_text(stream_url).await?;
+    let media = m3u8::parse(&text);
+    let untyped = get_drm_uri_from_m3u8_keys(&media, None);
+    Ok(StreamInfo {
+        media_id: None,
+        stream_url: stream_url.to_string(),
+        codec,
+        widevine_pssh: get_drm_uri_from_m3u8_keys(&media, Some(WIDEVINE_KEYFORMAT))
+            .or_else(|| untyped.clone()),
+        playready_pssh: get_drm_uri_from_m3u8_keys(&media, Some(PLAYREADY_KEYFORMAT)).or(untyped),
+        fairplay_key: get_drm_uri_from_m3u8_keys(&media, Some(FAIRPLAY_KEYFORMAT)),
+        use_cenc: false,
+        use_single_content_key: false,
+        drm_free: false,
+        file_format: MediaFileFormat::M4v,
+    })
+}
+
+/// Resolve video + audio streams for a music-video HLS master URL.
+pub async fn get_music_video_stream_info(
+    api: &AppleMusicApi,
+    master_url: &str,
+    codec: MusicVideoCodec,
+    target_height: u32,
+) -> Result<StreamInfoAv, ApiError> {
+    let master_text = api.fetch_text(master_url).await?;
+    let master = m3u8::parse(&master_text);
+
+    let variant = pick_video_variant(&master, codec, target_height).ok_or_else(|| {
+        ApiError::NotFound(format!(
+            "format not available for music video codec {}",
+            codec.as_str()
+        ))
+    })?;
+    let video_url = resolve_hls_url(master_url, &variant.uri);
+    let video_codec = variant.codecs.clone().unwrap_or_default();
+    let video = music_video_track_stream_info(api, &video_url, video_codec).await?;
+
+    let audio_media = pick_audio_media(&master).ok_or_else(|| {
+        ApiError::NotFound("music video master has no stereo audio rendition".into())
+    })?;
+    let audio_url = resolve_hls_url(master_url, audio_media.uri.as_deref().unwrap_or_default());
+    let audio_codec = audio_media.group_id.clone().unwrap_or_default();
+    let audio = music_video_track_stream_info(api, &audio_url, audio_codec).await?;
+
+    let use_mp4 = MP4_FORMAT_CODECS
+        .iter()
+        .any(|prefix| video.codec.starts_with(prefix))
+        || MP4_FORMAT_CODECS
+            .iter()
+            .any(|prefix| audio.codec.starts_with(prefix));
+    let file_format = if use_mp4 {
+        MediaFileFormat::Mp4
+    } else {
+        MediaFileFormat::M4v
+    };
+
+    Ok(StreamInfoAv {
+        video,
+        audio,
+        file_format,
+    })
+}
+
 /// Rebuild the raw PSSH bytes the Widevine CDM expects.
 ///
 /// Apple sometimes emits a bare 16-byte key id instead of a full PSSH box; in
@@ -405,9 +565,16 @@ pub async fn get_widevine_decryption_key(
     let reconstructed = reconstruct_pssh(pssh)?;
     let session = cdm.open(&reconstructed).await?;
     let challenge = session.challenge();
-    let challenge_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &challenge);
+    let challenge_b64 =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &challenge);
     let license = api
-        .get_license_exchange(track_id, pssh, &challenge_b64, "com.widevine.alpha", is_library)
+        .get_license_exchange(
+            track_id,
+            pssh,
+            &challenge_b64,
+            "com.widevine.alpha",
+            is_library,
+        )
         .await?;
     let license_b64 = license
         .get("license")
@@ -455,8 +622,41 @@ mod tests {
 #EXT-X-STREAM-INF:CODECS=\"mp4a.40.5\",AVERAGE-BANDWIDTH=64000\nhe.m3u8\n\
 #EXT-X-STREAM-INF:CODECS=\"mp4a.40.2\",AVERAGE-BANDWIDTH=256000\nstereo.m3u8\n",
         );
-        assert_eq!(pick_nonenhanced_variant(&master, SongCodec::AacHe).unwrap().uri, "he.m3u8");
-        assert_eq!(pick_nonenhanced_variant(&master, SongCodec::Aac).unwrap().uri, "stereo.m3u8");
+        assert_eq!(
+            pick_nonenhanced_variant(&master, SongCodec::AacHe)
+                .unwrap()
+                .uri,
+            "he.m3u8"
+        );
+        assert_eq!(
+            pick_nonenhanced_variant(&master, SongCodec::Aac)
+                .unwrap()
+                .uri,
+            "stereo.m3u8"
+        );
+    }
+
+    #[test]
+    fn picks_music_video_variant_and_audio() {
+        let master = m3u8::parse(
+            "#EXTM3U\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-256\",NAME=\"en\",URI=\"a256.m3u8\"\n\
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-stereo-128\",NAME=\"en\",URI=\"a128.m3u8\"\n\
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\"\nv1080.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1280x720,CODECS=\"avc1.64001f,mp4a.40.2\"\nv720.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080,CODECS=\"hvc1.1.6.L93.B0,mp4a.40.2\"\nh1080.m3u8\n\
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=3840x2160,CODECS=\"hvc1.1.6.L150.B0,mp4a.40.2\"\nh2160.m3u8\n",
+        );
+        let v = pick_video_variant(&master, MusicVideoCodec::H264, 1080).unwrap();
+        assert_eq!(v.uri, "v1080.m3u8");
+        let v = pick_video_variant(&master, MusicVideoCodec::H265, 1080).unwrap();
+        assert_eq!(v.uri, "h1080.m3u8");
+        let v = pick_video_variant(&master, MusicVideoCodec::H264, 720).unwrap();
+        assert_eq!(v.uri, "v720.m3u8");
+        let v = pick_video_variant(&master, MusicVideoCodec::Ask, 1080).unwrap();
+        assert_eq!(v.uri, "h1080.m3u8");
+        let audio = pick_audio_media(&master).unwrap();
+        assert_eq!(audio.uri.as_deref(), Some("a256.m3u8"));
     }
 
     #[test]
@@ -469,6 +669,58 @@ mod tests {
         assert_eq!(
             get_drm_uri_from_m3u8_keys(&playlist, Some(FAIRPLAY_KEYFORMAT)).as_deref(),
             Some("skd://real-key")
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AMDL_TEST_COOKIES and live Apple Music access"]
+    async fn live_music_video_stream_info() {
+        use crate::apple_music::AppleMusicApi;
+        use std::path::PathBuf;
+
+        let cookies_path = PathBuf::from(
+            std::env::var("AMDL_TEST_COOKIES").expect("set AMDL_TEST_COOKIES to a cookies.txt"),
+        );
+        let api = AppleMusicApi::create_from_netscape_cookies(&cookies_path, None, "en-US")
+            .await
+            .expect("create from cookies");
+        // 周杰伦《最伟大的作品》音乐视频（中国区目录）。
+        let mv_id = "1726905177".to_string();
+        println!("music video id: {mv_id}");
+        let video = api.get_music_video(&mv_id).await.expect("get_music_video");
+        assert_eq!(
+            video.pointer("/data/0/id").and_then(|v| v.as_str()),
+            Some(mv_id.as_str())
+        );
+        let webplayback = api
+            .get_webplayback(&mv_id, false)
+            .await
+            .expect("mv webplayback");
+        let master_url = webplayback
+            .pointer("/songList/0/hls-playlist-url")
+            .and_then(|v| v.as_str())
+            .expect("hls-playlist-url")
+            .to_string();
+        let info = get_music_video_stream_info(&api, &master_url, MusicVideoCodec::H264, 1080)
+            .await
+            .expect("music video stream info");
+        println!(
+            "mv video codec={} pssh={} fairplay={} audio={} pssh={}",
+            info.video.codec,
+            info.video.widevine_pssh.is_some(),
+            info.video.fairplay_key.is_some(),
+            info.audio.codec,
+            info.audio.widevine_pssh.is_some()
+        );
+        assert!(info.video.codec.starts_with("avc1"), "{}", info.video.codec);
+        assert!(
+            info.audio.codec.starts_with("audio-stereo"),
+            "{}",
+            info.audio.codec
+        );
+        assert!(
+            info.video.widevine_pssh.is_some() || info.video.fairplay_key.is_some(),
+            "video stream should carry DRM parameters"
         );
     }
 
@@ -501,9 +753,16 @@ mod tests {
             Err(e) => panic!("webplayback failed for song {song_id}: {e}"),
         };
         let snippet: String = webplayback.to_string().chars().take(400).collect();
-        println!("webplayback keys: {:?}", webplayback.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()));
+        println!(
+            "webplayback keys: {:?}",
+            webplayback
+                .as_object()
+                .map(|o| o.keys().cloned().collect::<Vec<_>>())
+        );
         println!("webplayback snippet: {snippet}");
-        let assets = webplayback["songList"][0]["assets"].as_array().expect("assets");
+        let assets = webplayback["songList"][0]["assets"]
+            .as_array()
+            .expect("assets");
         assert!(!assets.is_empty());
 
         let stream = get_stream_info(
@@ -518,7 +777,10 @@ mod tests {
         .expect("aac-web stream");
         assert!(stream.stream_url.starts_with("http"));
         assert!(stream.use_cenc);
-        assert!(stream.widevine_pssh.is_some(), "aac-web should expose a Widevine PSSH");
+        assert!(
+            stream.widevine_pssh.is_some(),
+            "aac-web should expose a Widevine PSSH"
+        );
         println!(
             "aac-web: codec={} pssh={:?} url={}",
             stream.codec, stream.widevine_pssh, stream.stream_url
@@ -529,7 +791,11 @@ mod tests {
             Ok(alac) => {
                 println!(
                     "alac: codec={} pssh={:?} fairplay={:?} fmt={:?} url={}",
-                    alac.codec, alac.widevine_pssh, alac.fairplay_key, alac.file_format, alac.stream_url
+                    alac.codec,
+                    alac.widevine_pssh,
+                    alac.fairplay_key,
+                    alac.file_format,
+                    alac.stream_url
                 );
                 assert!(alac.stream_url.starts_with("http"));
             }
@@ -540,10 +806,7 @@ mod tests {
     #[test]
     fn reconstructs_short_pssh_into_widevine_data() {
         // 16-byte key id encoded as base64.
-        let kid = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            [0x11u8; 16],
-        );
+        let kid = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0x11u8; 16]);
         let pssh = format!("data:text/plain;base64,{kid}");
         let bytes = reconstruct_pssh(&pssh).unwrap();
         assert_eq!(bytes.len(), 20);
@@ -553,10 +816,7 @@ mod tests {
 
     #[test]
     fn reconstructs_full_pssh_unchanged() {
-        let full = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            [0xABu8; 40],
-        );
+        let full = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0xABu8; 40]);
         let bytes = reconstruct_pssh(&full).unwrap();
         assert_eq!(bytes, vec![0xABu8; 40]);
     }

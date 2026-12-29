@@ -1,0 +1,577 @@
+//! URL classification and collection traversal (albums, playlists, music
+//! videos), mirroring gamdl's `AppleMusicInterface.get_media_from_url` plus
+//! the explicit playlist pagination from `amdl.core_downloader`.
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use regex::Regex;
+use serde_json::Value;
+
+use crate::apple_music::AppleMusicApi;
+use crate::error::ApiError;
+use crate::template::PlaylistTags;
+
+/// Media types recognised in Apple Music URLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Song,
+    MusicVideo,
+    Album,
+    Playlist,
+    Artist,
+    Post,
+}
+
+impl MediaKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Song => "song",
+            Self::MusicVideo => "music-video",
+            Self::Album => "album",
+            Self::Playlist => "playlist",
+            Self::Artist => "artist",
+            Self::Post => "post",
+        }
+    }
+}
+
+/// Result of parsing a user-supplied URL or bare id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UrlInfo {
+    pub kind: MediaKind,
+    pub id: String,
+    pub is_library: bool,
+    /// Set when an album URL carries `?i=<song id>` (selects that song).
+    pub sub_id: Option<String>,
+}
+
+fn catalog_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^https://(?:classical\.)?music\.apple\.com/([a-z]{2})/(artist|album|playlist|song|music-video|post)(?:/[^\s/?]+)?/([0-9]+|pl\.[0-9a-z]{32}|pl\.u-[a-zA-Z0-9]+)",
+        )
+        .expect("valid catalog URL regex")
+    })
+}
+
+fn library_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^https://(?:classical\.)?music\.apple\.com(?:/[a-z]{2})?/library/(playlist|albums|songs|music-videos)/([pli]\.[a-zA-Z0-9]+)",
+        )
+        .expect("valid library URL regex")
+    })
+}
+
+/// Parse a bare numeric song id or an Apple Music URL.
+///
+/// Supported shapes mirror gamdl's `VALID_URL_PATTERN`:
+/// - `535824738`
+/// - `https://music.apple.com/cn/song/晴天/535824738`
+/// - `https://music.apple.com/cn/album/叶惠美/535825000?i=535824738` (song)
+/// - `https://music.apple.com/cn/album/叶惠美/535825000` (album)
+/// - `https://music.apple.com/cn/playlist/pl.0123456789abcdef0123456789abcdef`
+/// - `https://music.apple.com/cn/music-video/name/123456789`
+/// - `https://music.apple.com/library/playlist/p.12345abc`
+/// - `https://music.apple.com/us/library/albums/l.12345abc`
+pub fn parse_url(input: &str) -> Option<UrlInfo> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return Some(UrlInfo {
+            kind: MediaKind::Song,
+            id: trimmed.to_string(),
+            is_library: false,
+            sub_id: None,
+        });
+    }
+
+    if let Some(caps) = catalog_re().captures(trimmed) {
+        let kind = match caps.get(2)?.as_str() {
+            "song" => MediaKind::Song,
+            "music-video" => MediaKind::MusicVideo,
+            "album" => MediaKind::Album,
+            "playlist" => MediaKind::Playlist,
+            "artist" => MediaKind::Artist,
+            "post" => MediaKind::Post,
+            _ => return None,
+        };
+        let id = caps.get(3)?.as_str().to_string();
+        let sub_id = url::Url::parse(trimmed).ok().and_then(|url| {
+            url.query_pairs()
+                .find(|(k, _)| k == "i")
+                .map(|(_, v)| v.to_string())
+                .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()))
+        });
+        if let Some(sub_id) = sub_id {
+            return Some(UrlInfo {
+                kind: MediaKind::Song,
+                id: sub_id,
+                is_library: false,
+                sub_id: None,
+            });
+        }
+        return Some(UrlInfo {
+            kind,
+            id,
+            is_library: false,
+            sub_id: None,
+        });
+    }
+
+    if let Some(caps) = library_re().captures(trimmed) {
+        let kind = match caps.get(1)?.as_str() {
+            "playlist" => MediaKind::Playlist,
+            "albums" => MediaKind::Album,
+            "songs" => MediaKind::Song,
+            "music-videos" => MediaKind::MusicVideo,
+            _ => return None,
+        };
+        return Some(UrlInfo {
+            kind,
+            id: caps.get(2)?.as_str().to_string(),
+            is_library: true,
+            sub_id: None,
+        });
+    }
+
+    None
+}
+
+/// One playable entry resolved from a URL or collection.
+#[derive(Debug, Clone)]
+pub struct TrackRef {
+    pub id: String,
+    pub kind: MediaKind,
+    pub is_library: bool,
+    pub playlist: Option<PlaylistTags>,
+    /// Track-level AMP metadata (used for logging / error titles).
+    pub metadata: Option<Value>,
+}
+
+impl TrackRef {
+    pub fn title(&self) -> String {
+        self.metadata
+            .as_ref()
+            .and_then(|m| m.pointer("/attributes/name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(&self.id)
+            .to_string()
+    }
+}
+
+fn track_kind(track: &Value) -> MediaKind {
+    match track.get("type").and_then(|v| v.as_str()) {
+        Some("songs") | Some("library-songs") => MediaKind::Song,
+        Some("music-videos") | Some("library-music-videos") => MediaKind::MusicVideo,
+        _ => MediaKind::Song,
+    }
+}
+
+/// Build playlist tags for the track at zero-based `index` (the template
+/// field `{playlist_track}` is one-based, matching gamdl).
+pub fn playlist_tags_from_metadata(playlist_meta: &Value, index: usize) -> PlaylistTags {
+    let attrs = playlist_meta.get("attributes");
+    let artist = attrs
+        .and_then(|a| a.get("curatorName"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| Some("Unknown".into()));
+    let playlist_id = attrs
+        .and_then(|a| a.pointer("/playParams/id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            playlist_meta
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+    let title = attrs
+        .and_then(|a| a.get("name"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    PlaylistTags {
+        artist,
+        playlist_id,
+        title,
+        track: (index + 1) as u32,
+    }
+}
+
+fn track_count(meta: &Value) -> Option<usize> {
+    meta.pointer("/attributes/trackCount")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+}
+
+fn tracks_from_meta(meta: &Value) -> Vec<Value> {
+    meta.pointer("/relationships/tracks/data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Follow every `next` page of `data[0].relationships.tracks`, replacing the
+/// `tracks.data` array with the complete list and verifying `trackCount`.
+pub async fn hydrate_playlist_tracks(
+    api: &AppleMusicApi,
+    response: &mut Value,
+    log: &(dyn Fn(String) + Send + Sync),
+) -> Result<usize, ApiError> {
+    let playlist = response
+        .pointer("/data/0")
+        .ok_or_else(|| ApiError::Invalid("playlist response has no data[0]".into()))?;
+    let playlist_id = playlist
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("?")
+        .to_string();
+    let expected = track_count(playlist);
+
+    let tracks_rel = playlist
+        .pointer("/relationships/tracks")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let mut tracks: Vec<Value> = tracks_rel
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    log(format!(
+        "Playlist \"{playlist_id}\": first page has {} tracks (expected total: {})",
+        tracks.len(),
+        expected
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unknown".into())
+    ));
+
+    let mut next_uri = tracks_rel
+        .get("next")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut pages = 1usize;
+    while let Some(uri) = next_uri.take() {
+        if !seen.insert(uri.clone()) {
+            return Err(ApiError::Invalid(format!(
+                "playlist pagination cursor repeated: {uri}"
+            )));
+        }
+        let page = api.get_playlist_page(&uri).await?;
+        let page_tracks = page
+            .get("data")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        tracks.extend(page_tracks);
+        pages += 1;
+        next_uri = page
+            .get("next")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        log(format!(
+            "Playlist \"{playlist_id}\": loaded page {pages}, {} tracks so far",
+            tracks.len()
+        ));
+    }
+
+    let loaded = tracks.len();
+    if let Some(expected) = expected {
+        if loaded != expected {
+            return Err(ApiError::Invalid(format!(
+                "playlist pagination incomplete for \"{playlist_id}\": loaded {loaded} of {expected} tracks after {pages} page(s)"
+            )));
+        }
+    }
+    log(format!(
+        "Playlist \"{playlist_id}\": pagination complete, {loaded}/{} tracks loaded",
+        expected
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "?".into())
+    ));
+
+    if let Some(tracks_rel) = response
+        .pointer_mut("/data/0/relationships/tracks")
+        .and_then(|v| v.as_object_mut())
+    {
+        tracks_rel.insert("data".into(), Value::Array(tracks));
+        tracks_rel.insert("next".into(), Value::Null);
+    }
+    Ok(loaded)
+}
+
+/// Resolve a parsed URL into the list of tracks to download.
+pub async fn resolve_tracks(
+    api: &AppleMusicApi,
+    info: &UrlInfo,
+    log: &(dyn Fn(String) + Send + Sync),
+) -> Result<Vec<TrackRef>, ApiError> {
+    match info.kind {
+        MediaKind::Song => Ok(vec![TrackRef {
+            id: info.id.clone(),
+            kind: MediaKind::Song,
+            is_library: info.is_library,
+            playlist: None,
+            metadata: None,
+        }]),
+        MediaKind::MusicVideo => Ok(vec![TrackRef {
+            id: info.id.clone(),
+            kind: MediaKind::MusicVideo,
+            is_library: info.is_library,
+            playlist: None,
+            metadata: None,
+        }]),
+        MediaKind::Album => {
+            let response = if info.is_library {
+                api.get_library_album(&info.id).await?
+            } else {
+                api.get_album(&info.id).await?
+            };
+            let album = response.pointer("/data/0").ok_or_else(|| {
+                ApiError::Invalid(format!("album {} not found in response", info.id))
+            })?;
+            let tracks = tracks_from_meta(album);
+            if tracks.is_empty() {
+                return Err(ApiError::Invalid(format!(
+                    "album {} has no tracks",
+                    info.id
+                )));
+            }
+            if let Some(expected) = track_count(album) {
+                if tracks.len() != expected {
+                    return Err(ApiError::Invalid(format!(
+                        "album {} track count mismatch: loaded {} of {expected}",
+                        info.id,
+                        tracks.len()
+                    )));
+                }
+            }
+            log(format!(
+                "Album \"{}\": {} track(s)",
+                album
+                    .pointer("/attributes/name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&info.id),
+                tracks.len()
+            ));
+            Ok(tracks
+                .into_iter()
+                .filter_map(|track| {
+                    let id = track.get("id").and_then(|v| v.as_str())?.to_string();
+                    Some(TrackRef {
+                        id,
+                        kind: track_kind(&track),
+                        is_library: info.is_library,
+                        playlist: None,
+                        metadata: Some(track),
+                    })
+                })
+                .collect())
+        }
+        MediaKind::Playlist => {
+            let mut response = if info.is_library {
+                api.get_library_playlist(&info.id).await?
+            } else {
+                api.get_playlist(&info.id, 100).await?
+            };
+            hydrate_playlist_tracks(api, &mut response, log).await?;
+            let playlist_meta = response
+                .pointer("/data/0")
+                .ok_or_else(|| {
+                    ApiError::Invalid(format!("playlist {} not found in response", info.id))
+                })?
+                .clone();
+            let tracks = tracks_from_meta(&playlist_meta);
+            Ok(tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(index, track)| {
+                    let id = track.get("id").and_then(|v| v.as_str())?.to_string();
+                    Some(TrackRef {
+                        id,
+                        kind: track_kind(track),
+                        is_library: info.is_library,
+                        playlist: Some(playlist_tags_from_metadata(&playlist_meta, index)),
+                        metadata: Some(track.clone()),
+                    })
+                })
+                .collect())
+        }
+        MediaKind::Artist | MediaKind::Post => Err(ApiError::Invalid(format!(
+            "{} URLs are not supported by the native engine yet: {}",
+            info.kind.as_str(),
+            info.id
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_bare_ids_and_song_urls() {
+        let info = parse_url("535824738").unwrap();
+        assert_eq!(info.kind, MediaKind::Song);
+        assert_eq!(info.id, "535824738");
+        assert!(!info.is_library);
+
+        let info =
+            parse_url("https://music.apple.com/cn/song/%E6%99%B4%E5%A4%A9/535824738").unwrap();
+        assert_eq!(info.kind, MediaKind::Song);
+        assert_eq!(info.id, "535824738");
+
+        let info = parse_url(
+            "https://music.apple.com/cn/album/%E5%8F%B6%E6%83%A0%E7%BE%8E/535825000?i=535824738",
+        )
+        .unwrap();
+        assert_eq!(info.kind, MediaKind::Song);
+        assert_eq!(info.id, "535824738");
+        assert_eq!(info.sub_id, None);
+    }
+
+    #[test]
+    fn parses_album_playlist_and_music_video_urls() {
+        let info = parse_url("https://music.apple.com/cn/album/535825000").unwrap();
+        assert_eq!(info.kind, MediaKind::Album);
+        assert_eq!(info.id, "535825000");
+
+        let info = parse_url(
+            "https://music.apple.com/cn/playlist/my-list/pl.0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+        assert_eq!(info.kind, MediaKind::Playlist);
+        assert_eq!(info.id, "pl.0123456789abcdef0123456789abcdef");
+
+        let info =
+            parse_url("https://music.apple.com/us/music-video/sunny/123456789?l=en").unwrap();
+        assert_eq!(info.kind, MediaKind::MusicVideo);
+        assert_eq!(info.id, "123456789");
+
+        let info = parse_url("https://classical.music.apple.com/us/album/bach/1440833098").unwrap();
+        assert_eq!(info.kind, MediaKind::Album);
+        assert_eq!(info.id, "1440833098");
+    }
+
+    #[test]
+    fn parses_library_urls() {
+        let info = parse_url("https://music.apple.com/library/playlist/p.123abc").unwrap();
+        assert_eq!(info.kind, MediaKind::Playlist);
+        assert_eq!(info.id, "p.123abc");
+        assert!(info.is_library);
+
+        let info = parse_url("https://music.apple.com/us/library/albums/l.9f8e7d").unwrap();
+        assert_eq!(info.kind, MediaKind::Album);
+        assert_eq!(info.id, "l.9f8e7d");
+        assert!(info.is_library);
+
+        let info = parse_url("https://music.apple.com/library/songs/i.abc123").unwrap();
+        assert_eq!(info.kind, MediaKind::Song);
+        assert!(info.is_library);
+
+        let info = parse_url("https://music.apple.com/library/music-videos/i.mv123").unwrap();
+        assert_eq!(info.kind, MediaKind::MusicVideo);
+        assert!(info.is_library);
+    }
+
+    #[test]
+    fn rejects_unrecognised_input() {
+        assert!(parse_url("").is_none());
+        assert!(parse_url("not a url").is_none());
+        assert!(parse_url("https://example.com/cn/song/x/123").is_none());
+        assert!(parse_url("https://music.apple.com/cn/song/x/abc").is_none());
+    }
+
+    #[test]
+    fn derives_playlist_tags_one_based() {
+        let meta = json!({
+            "id": "pl.abc",
+            "attributes": {
+                "name": "我的歌单",
+                "curatorName": "Apple Music",
+                "playParams": {"id": "pl.abc"}
+            }
+        });
+        let tags = playlist_tags_from_metadata(&meta, 0);
+        assert_eq!(tags.track, 1);
+        assert_eq!(tags.artist.as_deref(), Some("Apple Music"));
+        assert_eq!(tags.title.as_deref(), Some("我的歌单"));
+        assert_eq!(tags.playlist_id.as_deref(), Some("pl.abc"));
+
+        let tags = playlist_tags_from_metadata(&meta, 4);
+        assert_eq!(tags.track, 5);
+    }
+
+    #[test]
+    fn playlist_tags_fall_back_to_unknown_artist() {
+        let meta = json!({"id": "pl.abc", "attributes": {"name": "x"}});
+        let tags = playlist_tags_from_metadata(&meta, 0);
+        assert_eq!(tags.artist.as_deref(), Some("Unknown"));
+        assert_eq!(tags.playlist_id.as_deref(), Some("pl.abc"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AMDL_TEST_COOKIES and live Apple Music access"]
+    async fn live_album_and_playlist_traversal() {
+        use std::path::PathBuf;
+
+        let cookies =
+            PathBuf::from(std::env::var("AMDL_TEST_COOKIES").expect("set AMDL_TEST_COOKIES"));
+        let api = AppleMusicApi::create_from_netscape_cookies(&cookies, None, "en-US")
+            .await
+            .expect("create from cookies");
+        let log = |message: String| println!("{message}");
+
+        let album_info = parse_url("https://music.apple.com/cn/album/535824731").unwrap();
+        assert_eq!(album_info.kind, MediaKind::Album);
+        let album_tracks = resolve_tracks(&api, &album_info, &log)
+            .await
+            .expect("album tracks");
+        println!("album tracks: {}", album_tracks.len());
+        assert!(album_tracks.len() >= 1);
+        assert!(album_tracks.iter().all(|t| t.kind == MediaKind::Song));
+
+        let search = api
+            .get_search_results("Jay Chou", 10)
+            .await
+            .expect("search");
+        let playlist_id = search
+            .pointer("/results/playlists/data/0/id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        println!("playlist id from search: {playlist_id:?}");
+        if let Some(id) = playlist_id {
+            let info = parse_url(&format!("https://music.apple.com/cn/playlist/{id}")).unwrap();
+            let tracks = resolve_tracks(&api, &info, &log)
+                .await
+                .expect("playlist tracks");
+            println!("playlist tracks: {}", tracks.len());
+            assert!(!tracks.is_empty());
+            let first = tracks[0].playlist.as_ref().expect("playlist tags");
+            assert_eq!(first.track, 1);
+            assert!(first.title.is_some());
+        }
+    }
+
+    #[test]
+    fn classifies_track_types() {
+        assert_eq!(track_kind(&json!({"type": "songs"})), MediaKind::Song);
+        assert_eq!(
+            track_kind(&json!({"type": "library-songs"})),
+            MediaKind::Song
+        );
+        assert_eq!(
+            track_kind(&json!({"type": "music-videos"})),
+            MediaKind::MusicVideo
+        );
+        assert_eq!(track_kind(&json!({})), MediaKind::Song);
+    }
+}
