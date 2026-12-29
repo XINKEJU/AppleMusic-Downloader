@@ -7,7 +7,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::apple_music::AppleMusicApi;
+use crate::enums::SyncedLyricsFormat;
 use crate::error::ApiError;
+use crate::lyrics::{lyrics_ttml_from_song, parse_ttml};
 
 /// Rows requested per library page (Apple accepts up to 100 and may cap lower).
 pub const LIBRARY_PAGE_SIZE: u32 = 100;
@@ -127,6 +129,95 @@ pub fn normalize_song(item: &Value, storefront: &str) -> Option<LibrarySong> {
             .and_then(Value::as_bool)
             .unwrap_or(false),
     })
+}
+
+/// Normalize one catalog (`/v1/catalog/{sf}/songs` or `/search`) item.
+///
+/// Catalog items carry everything inline under `attributes`, so no matched
+/// relationship is needed; the catalog id doubles as the row id.
+pub fn normalize_catalog_song(item: &Value, storefront: &str) -> Option<LibrarySong> {
+    let attrs = item.get("attributes")?;
+    let catalog_id = non_empty_str(attrs.pointer("/playParams/id"))
+        .or_else(|| non_empty_str(item.get("id")))?;
+    let artwork_template = non_empty_str(attrs.pointer("/artwork/url"));
+    let artwork_url = artwork_template.map(|t| artwork_url(&t, 160));
+    let preview_url = non_empty_str(attrs.pointer("/previews/0/url"));
+    let url = non_empty_str(attrs.get("url"))
+        .or_else(|| Some(format!("https://music.apple.com/{storefront}/song/{catalog_id}")));
+
+    Some(LibrarySong {
+        id: catalog_id.clone(),
+        catalog_id: Some(catalog_id),
+        title: non_empty_str(attrs.get("name")).unwrap_or_else(|| "Unknown Title".into()),
+        artist: non_empty_str(attrs.get("artistName")).unwrap_or_default(),
+        album: non_empty_str(attrs.get("albumName")).unwrap_or_default(),
+        duration_ms: attrs
+            .get("durationInMillis")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        artwork_url,
+        preview_url,
+        url,
+        has_lyrics: attrs
+            .get("hasLyrics")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// Search the Apple Music catalog for songs matching `term`.
+///
+/// Empty terms short-circuit without hitting the network. Non-song results
+/// (and malformed rows) are dropped.
+pub async fn search_catalog_songs(
+    api: &AppleMusicApi,
+    term: &str,
+    limit: u32,
+) -> Result<Vec<LibrarySong>, ApiError> {
+    let term = term.trim();
+    if term.is_empty() {
+        return Ok(Vec::new());
+    }
+    let page = api.search_songs(term, limit).await?;
+    Ok(page
+        .pointer("/results/songs/data")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| normalize_catalog_song(item, &api.storefront))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Display-ready lyrics for one song response (`get_song` with `include=lyrics`).
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct SongLyrics {
+    /// Stanza-grouped plain text (no timestamps).
+    pub plain: Option<String>,
+    /// LRC-formatted synced lyrics (`[mm:ss.xx] line`).
+    pub synced: Option<String>,
+}
+
+impl SongLyrics {
+    pub fn is_empty(&self) -> bool {
+        self.plain.is_none() && self.synced.is_none()
+    }
+}
+
+/// Extract lyrics from a catalog song JSON that was requested with
+/// `include=lyrics`.
+pub fn song_lyrics(song_json: &Value) -> SongLyrics {
+    let Some(ttml) = lyrics_ttml_from_song(song_json) else {
+        return SongLyrics::default();
+    };
+    let parsed = parse_ttml(ttml, SyncedLyricsFormat::Lrc);
+    let clean = |value: Option<String>| value.filter(|s| !s.trim().is_empty());
+    SongLyrics {
+        plain: clean(parsed.unsynced),
+        synced: clean(parsed.synced),
+    }
 }
 
 /// Normalize one API page; returns `(songs, total)` where `total` is the
@@ -480,6 +571,85 @@ mod tests {
         // Order follows the library, not the id list.
         let picked = songs_for_export(&songs, Some(&["i.OTHER".into(), a.id.clone()]));
         assert_eq!(picked[0].id, a.id);
+    }
+
+    fn catalog_item() -> Value {
+        json!({
+            "id": "1440871420",
+            "type": "songs",
+            "attributes": {
+                "name": "Starboy",
+                "artistName": "The Weeknd",
+                "albumName": "Starboy",
+                "durationInMillis": 230453,
+                "hasLyrics": true,
+                "url": "https://music.apple.com/cn/album/starboy/1440871430?i=1440871420",
+                "artwork": { "url": "https://is1-ssl.mzstatic.com/image/thumb/cat2.jpg/{w}x{h}bb.jpg" },
+                "previews": [{ "url": "https://audio-ssl.itunes.apple.com/starboy.m4a" }],
+                "playParams": { "id": "1440871420", "kind": "song" }
+            }
+        })
+    }
+
+    #[test]
+    fn normalizes_catalog_song_inline() {
+        let song = normalize_catalog_song(&catalog_item(), "cn").unwrap();
+        assert_eq!(song.id, "1440871420");
+        assert_eq!(song.catalog_id.as_deref(), Some("1440871420"));
+        assert_eq!(song.title, "Starboy");
+        assert_eq!(song.artist, "The Weeknd");
+        assert_eq!(song.album, "Starboy");
+        assert_eq!(song.duration_ms, 230453);
+        assert_eq!(
+            song.artwork_url.as_deref(),
+            Some("https://is1-ssl.mzstatic.com/image/thumb/cat2.jpg/160x160bb.jpg")
+        );
+        assert_eq!(
+            song.preview_url.as_deref(),
+            Some("https://audio-ssl.itunes.apple.com/starboy.m4a")
+        );
+        assert_eq!(
+            song.url.as_deref(),
+            Some("https://music.apple.com/cn/album/starboy/1440871430?i=1440871420")
+        );
+        assert!(song.has_lyrics);
+        assert!(song.downloadable());
+    }
+
+    #[test]
+    fn catalog_song_falls_back_to_constructed_url_and_skips_malformed() {
+        let mut item = catalog_item();
+        item["attributes"].as_object_mut().unwrap().remove("url");
+        let song = normalize_catalog_song(&item, "jp").unwrap();
+        assert_eq!(
+            song.url.as_deref(),
+            Some("https://music.apple.com/jp/song/1440871420")
+        );
+        assert!(normalize_catalog_song(&json!({"id": "x"}), "jp").is_none());
+        assert!(normalize_catalog_song(&json!({"attributes": {}}), "jp").is_none());
+    }
+
+    #[test]
+    fn song_lyrics_extracts_plain_and_lrc() {
+        let song = json!({
+            "data": [{
+                "id": "42",
+                "attributes": { "playParams": { "kind": "song" } },
+                "relationships": { "lyrics": { "data": [{ "attributes": { "ttml":
+                    "<tt><body><div><p begin=\"0:00.000\" end=\"0:02.000\">Hello <span begin=\"0:01.000\" end=\"0:02.000\">world</span></p><p begin=\"0:03.000\" end=\"0:05.000\">Second line</p></div></body></tt>"
+                } }] } }
+            }]
+        });
+        let lyrics = song_lyrics(&song);
+        assert!(!lyrics.is_empty());
+        let plain = lyrics.plain.expect("plain lyrics");
+        assert!(plain.contains("Hello"));
+        assert!(plain.contains("Second line"));
+        let synced = lyrics.synced.expect("synced lyrics");
+        assert!(synced.contains("[00:00.00]") || synced.contains("[00:00."));
+        assert!(synced.contains("Second line"));
+        // Missing relationship → empty.
+        assert!(song_lyrics(&json!({"data": [{"id": "1"}]})).is_empty());
     }
 
     #[tokio::test]

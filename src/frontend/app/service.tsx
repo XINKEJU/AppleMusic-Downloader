@@ -570,3 +570,39 @@ export function classifyLoginError(err: unknown): { key: string; detail?: string
   if (msg.includes("login_in_progress")) return { key: "account.login.in_progress" };
   return { key: "account.login.failed", detail: msg.replace(/^Error:\s*/, "") };
 }
+
+// ── 曲库搜索与歌词 ────────────────────────────────────────────
+
+export interface CatalogSearchResponse {
+  term: string;
+  storefront: string;
+  total: number;
+  songs: LibrarySong[];
+}
+
+/** Search the whole Apple Music catalog (songs outside the library included). */
+export async function searchCatalog(term: string, limit = 25): Promise<CatalogSearchResponse> {
+  const res = await fetch(
+    apiUrl(`/api/catalog/search?term=${encodeURIComponent(term)}&limit=${limit}`),
+  );
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `search_${res.status}`));
+  }
+  return (await res.json()) as CatalogSearchResponse;
+}
+
+export interface LyricsResponse {
+  id: string;
+  plain: string | null;
+  synced: string | null;
+  has_lyrics: boolean;
+}
+
+/** Lyrics for a catalog song id (`plain` stanza text + LRC `synced`). */
+export async function fetchLyrics(catalogId: string): Promise<LyricsResponse> {
+  const res = await fetch(apiUrl(`/api/lyrics?id=${encodeURIComponent(catalogId)}`));
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `lyrics_${res.status}`));
+  }
+  return (await res.json()) as LyricsResponse;
+}

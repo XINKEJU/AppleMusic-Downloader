@@ -1,5 +1,6 @@
 //! Account status, Apple Music library browsing and export endpoints.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,7 +15,8 @@ use serde_json::{json, Value};
 use amdl_core::apple_music::AppleMusicApi;
 use amdl_core::error::ApiError;
 use amdl_core::library::{
-    export_songs, fetch_all_library_songs, songs_for_export, ExportFormat, LibrarySong,
+    export_songs, fetch_all_library_songs, search_catalog_songs, song_lyrics as extract_song_lyrics,
+    songs_for_export, ExportFormat, LibrarySong,
 };
 use amdl_core::{paths, settings};
 
@@ -23,8 +25,16 @@ use crate::AppState;
 /// File name (inside `data_dir`) holding cookies captured by the in-app
 /// Apple ID sign-in window.
 pub const SESSION_COOKIES_FILE: &str = "apple-cookies.txt";
-const ACCOUNT_TTL: Duration = Duration::from_secs(60);
-const LIBRARY_TTL: Duration = Duration::from_secs(300);
+/// Account info (storefront/subscription) rarely changes; login/logout and
+/// settings updates clear it explicitly. Kept long so page remounts never
+/// stall on re-scraping the developer token.
+const ACCOUNT_TTL: Duration = Duration::from_secs(600);
+const LIBRARY_TTL: Duration = Duration::from_secs(1800);
+/// How long an anonymous/cookie-backed catalog client (developer token) is reused.
+const CATALOG_API_TTL: Duration = Duration::from_secs(1800);
+const LYRICS_TTL: Duration = Duration::from_secs(3600);
+/// Storefront used for anonymous catalog calls when no account is signed in.
+const FALLBACK_STOREFRONT: &str = "cn";
 
 pub fn session_cookies_path() -> PathBuf {
     paths::data_dir().join(SESSION_COOKIES_FILE)
@@ -45,6 +55,11 @@ pub struct Caches {
     pub library: Arc<Mutex<Option<LibraryCache>>>,
     /// Serializes full library fetches so concurrent callers do not hammer AMP.
     pub fetch_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Reusable catalog client for search / lyrics (avoids re-scraping the
+    /// developer token on every keystroke).
+    pub catalog_api: Arc<tokio::sync::Mutex<Option<(Instant, AppleMusicApi)>>>,
+    /// Lyrics responses keyed by catalog song id.
+    pub lyrics: Arc<Mutex<HashMap<String, (Instant, Value)>>>,
 }
 
 impl Caches {
@@ -53,6 +68,12 @@ impl Caches {
             *guard = None;
         }
         if let Ok(mut guard) = self.library.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = self.lyrics.lock() {
+            guard.clear();
+        }
+        if let Ok(mut guard) = self.catalog_api.try_lock() {
             *guard = None;
         }
     }
@@ -265,6 +286,148 @@ pub async fn library_songs(
     }
 }
 
+// ── Catalog search / lyrics ─────────────────────────────────────────────
+
+/// Candidate storefront when building an anonymous catalog client.
+fn fallback_storefront(state: &AppState) -> String {
+    if let Ok(guard) = state.caches.library.lock() {
+        if let Some(cache) = guard.as_ref() {
+            if !cache.storefront.is_empty() {
+                return cache.storefront.clone();
+            }
+        }
+    }
+    if let Ok(guard) = state.caches.account.lock() {
+        if let Some((_, _, data)) = guard.as_ref() {
+            if let Some(sf) = data.get("storefront").and_then(Value::as_str) {
+                if !sf.is_empty() {
+                    return sf.to_string();
+                }
+            }
+        }
+    }
+    FALLBACK_STOREFRONT.to_string()
+}
+
+/// Catalog API for search/lyrics: prefers the signed-in session (so the
+/// storefront matches the account) and falls back to an anonymous client so
+/// browsing the catalog works even before signing in.
+async fn catalog_api(state: &AppState) -> Result<AppleMusicApi, ApiError> {
+    if let Ok(guard) = state.caches.catalog_api.try_lock() {
+        if let Some((ts, api)) = guard.as_ref() {
+            if ts.elapsed() < CATALOG_API_TTL {
+                return Ok(api.clone());
+            }
+        }
+    }
+
+    let (_raw, path) = cookies_from_settings();
+    let api = match path {
+        Some(path) => match AppleMusicApi::create_from_netscape_cookies(&path, None, "zh-CN").await
+        {
+            Ok(api) => api,
+            Err(_) => {
+                let storefront = fallback_storefront(state);
+                AppleMusicApi::create(Some(&storefront), "zh-CN", None, None).await?
+            }
+        },
+        None => {
+            let storefront = fallback_storefront(state);
+            AppleMusicApi::create(Some(&storefront), "zh-CN", None, None).await?
+        }
+    };
+    let mut guard = state.caches.catalog_api.lock().await;
+    *guard = Some((Instant::now(), api.clone()));
+    Ok(api)
+}
+
+#[derive(Deserialize, Default)]
+pub struct CatalogSearchQuery {
+    term: Option<String>,
+    limit: Option<u32>,
+}
+
+/// GET /api/catalog/search?term=&limit= — search the whole Apple Music
+/// catalog (not just the user's library) for songs.
+pub async fn catalog_search(
+    State(state): State<AppState>,
+    Query(q): Query<CatalogSearchQuery>,
+) -> Response {
+    let term = q.term.unwrap_or_default().trim().to_string();
+    if term.is_empty() {
+        return Json(json!({"term": "", "storefront": "", "songs": [], "total": 0}))
+            .into_response();
+    }
+    let limit = q.limit.unwrap_or(25).clamp(1, 50);
+    let api = match catalog_api(&state).await {
+        Ok(api) => api,
+        Err(err) => return declined(upstream_status(&err), &err.to_string()),
+    };
+    match search_catalog_songs(&api, &term, limit).await {
+        Ok(songs) => Json(json!({
+            "term": term,
+            "storefront": api.storefront,
+            "total": songs.len(),
+            "songs": songs,
+        }))
+        .into_response(),
+        Err(err) => declined(upstream_status(&err), &err.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct LyricsQuery {
+    id: Option<String>,
+}
+
+fn valid_catalog_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// GET /api/lyrics?id=<catalogSongId> — lyrics for the player/lyrics panel.
+/// `plain` is stanza text, `synced` is LRC; both `null` when the song has none.
+pub async fn lyrics_for_song(
+    State(state): State<AppState>,
+    Query(q): Query<LyricsQuery>,
+) -> Response {
+    let id = q.id.unwrap_or_default().trim().to_string();
+    if !valid_catalog_id(&id) {
+        return declined(StatusCode::UNPROCESSABLE_ENTITY, "invalid_song_id");
+    }
+    if let Ok(guard) = state.caches.lyrics.lock() {
+        if let Some((ts, payload)) = guard.get(&id) {
+            if ts.elapsed() < LYRICS_TTL {
+                return Json(payload.clone()).into_response();
+            }
+        }
+    }
+    let api = match catalog_api(&state).await {
+        Ok(api) => api,
+        Err(err) => return declined(upstream_status(&err), &err.to_string()),
+    };
+    match api.get_song(&id).await {
+        Ok(song) => {
+            let lyrics = extract_song_lyrics(&song);
+            let has_lyrics = !lyrics.is_empty();
+            let payload = json!({
+                "id": id,
+                "plain": lyrics.plain,
+                "synced": lyrics.synced,
+                "has_lyrics": has_lyrics,
+            });
+            // Only cache positive answers: an empty payload is usually a
+            // transient upstream miss and should not stick for the whole TTL.
+            if has_lyrics {
+                if let Ok(mut guard) = state.caches.lyrics.lock() {
+                    guard.insert(id, (Instant::now(), payload.clone()));
+                }
+            }
+            Json(payload).into_response()
+        }
+        Err(err) => declined(upstream_status(&err), &err.to_string()),
+    }
+}
+
 // ── POST /api/library/export ────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -448,6 +611,65 @@ mod tests {
         assert!(m3u.contains("#EXTINF:269,周杰伦 - 晴天"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn catalog_search_blank_term_returns_empty_without_network() {
+        let app = crate::build_router(test_state());
+        let resp = app
+            .oneshot(
+                HttpRequest::get("/api/catalog/search?term=%20%20")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body["songs"], json!([]));
+        assert_eq!(body["total"], json!(0));
+        assert_eq!(body["term"], json!(""));
+    }
+
+    #[tokio::test]
+    async fn lyrics_rejects_non_numeric_song_id() {
+        let app = crate::build_router(test_state());
+        for target in ["/api/lyrics", "/api/lyrics?id=", "/api/lyrics?id=abc", "/api/lyrics?id=1;drop"] {
+            let resp = app
+                .clone()
+                .oneshot(HttpRequest::get(target).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{target}");
+            let body = body_json(resp).await;
+            assert_eq!(body["detail"], json!("invalid_song_id"));
+        }
+    }
+
+    #[tokio::test]
+    async fn lyrics_returns_cached_payload_without_network() {
+        let state = test_state();
+        state.caches.lyrics.lock().unwrap().insert(
+            "1440871420".into(),
+            (
+                Instant::now(),
+                json!({"id": "1440871420", "plain": "Hello\nWorld", "synced": "[00:00.00] Hello", "has_lyrics": true}),
+            ),
+        );
+        let app = crate::build_router(state);
+        let resp = app
+            .oneshot(
+                HttpRequest::get("/api/lyrics?id=1440871420")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body["has_lyrics"], json!(true));
+        assert_eq!(body["plain"], json!("Hello\nWorld"));
+        assert_eq!(body["synced"], json!("[00:00.00] Hello"));
     }
 
     #[tokio::test]

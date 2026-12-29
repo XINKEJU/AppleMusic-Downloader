@@ -144,6 +144,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/account/logout", post(library::logout))
         .route("/api/library/songs", get(library::library_songs))
         .route("/api/library/export", post(library::export_library))
+        .route("/api/catalog/search", get(library::catalog_search))
+        .route("/api/lyrics", get(library::lyrics_for_song))
         .route("/api/dependencies", get(check_dependencies))
         .route("/api/dependencies/download-progress", get(dep_progress))
         .route("/api/system/check-update", get(check_update))

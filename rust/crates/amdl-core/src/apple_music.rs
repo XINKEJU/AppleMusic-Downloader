@@ -478,6 +478,21 @@ impl AppleMusicApi {
         .await
     }
 
+    /// Catalog song search (`types=songs` only) — used by the in-app search
+    /// box so songs outside the user's library are reachable too.
+    pub async fn search_songs(&self, term: &str, limit: u32) -> Result<Value, ApiError> {
+        let uri = Self::fill_uri(SEARCH_URI, &[("storefront", &self.storefront)]);
+        self.amp_request(
+            &uri,
+            &[
+                ("term", term.to_string()),
+                ("limit", limit.to_string()),
+                ("types", "songs".into()),
+            ],
+        )
+        .await
+    }
+
     // ── Assets / webplayback / license ─────────────────────────────────
 
     pub async fn get_assets(&self, media_id: &str, kind: &str) -> Result<Value, ApiError> {

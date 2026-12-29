@@ -144,3 +144,33 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
 - **排版与主题**：`globals.css` 追加 v3 样式层（`--panel-bg/--panel-border/--accent/--control-bg/...` token、`.panel`、`.page-header/.page-title/.page-subtitle`、`.segmented`、自定义 checkbox、`.icon-btn`、`.song-row`、`.player-bar`、`.search-box`、`.sort-select` 等）；侧栏收窄至 188 px 并重写（品牌区、导航选中红条、账号 chip、语言分段、主题切换）；下载/设置/队列页改为窄版居中 + 统一页头。注意 Tailwind v4 下文件末尾非 layer 的 `.input{width:100%}` 会压过工具类，需用专用类（`.sort-select`、`.field-label-row`）或内联尺寸。
 - **验证**：`cargo test --workspace`：core 139 + mux 15 + server 10 + app 6 通过；`cargo clippy` 无 error，新增/改动文件零告警。真网（真实 cookies）：账号返回 `storefront=cn, subscription_active=true`；资料库 535 首（471 可下载、462 可试听，首次约 8–11 s，命中缓存后毫秒级）；CSV/M3U8 导出内容核对通过。`tauri build` 产出 `.app` 9.32 MiB / `.dmg` 4.45 MiB；覆盖安装 `/Applications` 后实测主窗口 941×661（居中），点击"登录 Apple ID"后 `apple_login` 拉起 461×721 登录窗并进入 cookie 轮询（日志 `waiting for Apple ID sign-in`），干净退出重启后默认显示新版下载页且侧栏账号 chip 显示 `Apple ID · 中国大陆`。
 - **未闭环**：应用内登录的"人工完成一次 Apple 登录（扫码 / 2FA）→ cookie 落盘 → 资料库自动刷新"整链路需用户手动操作验证（cookie 过滤、写盘与缺 token 拒绝有单测覆盖）；API 不返回用户名/邮箱，账号 UI 仅显示 "Apple ID · 店铺 / 订阅状态"；资料库首次全量拉取约 8–11 s（有骨架屏，缓存 300 s）。
+
+## 9. 全局播放器、状态持久化、曲库搜索与歌词（同日第二轮）
+
+- **全局播放器**（新增 `src/frontend/app/player.tsx`）：`PlayerProvider` 挂在 `page.tsx` 顶层，持有唯一 `<audio>`；`PlayerBar` 作为主列底部 `.player-dock` 常驻。切页、提交下载任务都不再卸载播放器；`playTrack(song, list?)` 以当前过滤列表中可试听曲目建立队列（同曲不重建队列），上一首/下一首循环、`onEnded` 自动播下一首；`close` 清空队列并删除持久化键。
+- **状态持久化**（localStorage）：
+  - `amdl_player_v1`：`{track, queue, position, volume, lyricsOpen}`，播放中每 >2 s 及 `pagehide/beforeunload` 写入；重载时恢复曲目、队列、音量、歌词抽屉开合与播放进度（`onLoadedMetadata` 时 seek），**不自动播放**（遵守浏览器自动播放策略，属有意的取舍）。
+  - `amdl_page_v1`：最后访问页面，`?page=` 深链优先。
+  - `amdl_library_view_v1`：`{mode, search, catalogQuery, sortBy, sortDir, selected, catalogSelected}`，切换页面与重载后保留视图状态。
+  - `amdl_library_cache_v1`：上次成功的资料库快照 `{songs, storefront}`。组件挂载时同步读取并立即渲染列表，后台再 `fetchAccount → loadLibrary(false)` 刷新；仅在确认登出或注销时清除。刷新期间列表保持显示（修复：原 `!libLoading && songs.length > 0` 门控会让后台刷新时整列表消失，只余页头）。
+  - 服务端 TTL 同步放宽：账号 60 s → 600 s、资料库 300 s → 1800 s，避免重挂资料库时重复抓开发者 token（4–13 s）。
+- **曲库搜索（不再限于资料库）**：
+  - 后端 `GET /api/catalog/search?term=&limit=`（`limit` 限 1–50，默认 25；空 `term` 直接返回空且不触网）。匿名可用：无会话时 `AppleMusicApi::create(Some(storefront), "zh-CN", None, None)`，storefront 取资料库/账号缓存，否则 `"cn"`。
+  - 新增 `AppleMusicApi::search_songs`、`library::search_catalog_songs` 与 `normalize_catalog_song`（catalog id 取 `playParams.id` 或 `item.id`，同时作为 `id` 与 `catalog_id`；缺失 `url` 时回退 `https://music.apple.com/{sf}/song/{cid}`）。
+  - 前端资料库页新增「搜索曲库」分段页签：350 ms 防抖、可取消、空查询显示提示、错误可重试、结果行可直接试听/下载；曲库模式不提供 CSV/M3U8 导出（导出只针对资料库）。
+- **歌词**：
+  - 后端 `GET /api/lyrics?id=<数字catalogId>`（非 1–32 位纯数字 → 422 `invalid_song_id`），响应 `{id, plain, synced, has_lyrics}`；提取逻辑 `library::song_lyrics` 复用 `lyrics_ttml_from_song + parse_ttml(ttml, Lrc)`。仅缓存正结果（空结果多为上游偶发缺失，不应粘住整个 TTL）。
+  - 前端右侧 `.lyrics-drawer` 抽屉：在 `lyricsOpen && track.catalog_id` 时懒加载并做会话内 Map 缓存；优先 `plain`，否则从 `synced` 的 LRC 去时间戳回退；展示 loading / 失败 / 无歌词三态；开合状态随播放器持久化。
+  - 复用 `Caches.catalog_api`（`Mutex<Option<(Instant, AppleMusicApi)>>`，TTL 1800 s）与 `Caches.lyrics`（TTL 3600 s），`Caches::clear()` 一并清空。
+- **排序**：在原有 默认/曲名/艺人/专辑/时长 基础上增加升序/降序切换（默认排序时禁用方向按钮）；库模式本地排序（`Intl.Collator` / 时长差），曲库模式对返回结果同样生效；切换搜索/排序/模式时可见条数重置为 100。
+- **下载不打断体验**：`handleDownload` 提交任务后不再跳转到下载页，只 toast「已加入下载队列：N 首」；资料库列表不重载，试听不中断。
+- **代为决策（用户授权"对我这个工具合理就行"）**：
+  1. 应用内 Apple ID 登录整链路以现有单测 + 匿名回退为准，不再为"人工完成扫码/2FA"做额外自动化验证；未登录时曲库搜索与试听/歌词仍可用。
+  2. 账号 UI 只显示 `Apple ID · 店铺 / 订阅状态`（API 不返回用户名/邮箱）。
+  3. 资料库首次全量拉取 8–11 s 的体验以「缓存快照 + 骨架屏 + 延长服务端 TTL」缓解，不改为分页懒加载。
+- **验证**：
+  - `cargo test --workspace`：176 passed / 10 ignored / 0 failed（core 152 含 10 项真网 ignored、mux 15、server 13、app 6）；`cargo clippy --workspace --all-targets` 无 error，本轮改动文件零告警。
+  - 真网：`/api/catalog/search?term=周杰伦 晴天` 返回 5 首（`晴天 535824738`、`晴天 (Live) 1485220317`、`花海`、`稻香` 等，均 `has_lyrics=true`）；`/api/lyrics?id=535824738` 返回 `plain` 617 字 / `synced` 1029 字；`/api/lyrics?id=6843855162`（尘埃）`plain` 248 字。
+  - 无头 Chrome（CDP，940×660）端到端：资料库 100 行 → 试听《尘埃》（`paused=false`）→ 歌词抽屉 21 行 → 切下载页仍播放且抽屉保留 → 回资料库 100 行、缓存 535 首 → 搜索「晴」+ 按曲名+降序（2 行，方向按钮 title「切换排序方向 · 降序」）→ 行内下载：页面停留资料库、列表 100 行不变、音频继续播放、toast 与 `/api/tasks` 各出现 1 条并最终 `completed` → 硬刷新：行 100、缓存 535、`sort=title`、dock 恢复《尘埃》于 0:15 暂停、歌词抽屉重开并加载 21 行 → 切「搜索曲库」搜「周杰伦 晴天」得 30 行结果。
+  - 排查记录：此前"返回资料库后 `.song-row` 为 0"一是后台刷新隐藏列表的真实缺陷（已修），二是测试脚本连接了占用 9333 端口的旧无头 Chrome（旧构建）造成的假象，已让脚本退出时强制关闭浏览器。
+- **未闭环 / 后续**：歌词为静态逐行展示，未做逐句高亮滚动；曲库搜索结果不持久化（切回资料库再回来需重新输入）；`lyricsOpen` 恢复依赖曲目仍有 `catalog_id`。
