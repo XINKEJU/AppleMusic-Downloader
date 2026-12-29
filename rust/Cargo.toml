@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/amdl-mux",
     "crates/amdl-core",
     "crates/amdl-server",
     "crates/amdl-cli",

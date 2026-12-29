@@ -140,6 +140,43 @@ pub struct TaskReporter {
 }
 
 impl TaskReporter {
+    /// Standalone reporter not attached to a task manager (tests / CLI).
+    pub fn detached(id: &str) -> Self {
+        let (tx, _) = broadcast::channel(16);
+        let now = now_iso();
+        let state = TaskState {
+            id: id.to_string(),
+            status: TaskStatus::Pending,
+            progress: Progress::new(0, 0),
+            parsing: None,
+            error_count: 0,
+            message: String::new(),
+            logs: VecDeque::new(),
+            created_at: now.clone(),
+            updated_at: now,
+            urls: Vec::new(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        TaskReporter {
+            handle: Arc::new(TaskHandle {
+                state: Mutex::new(state),
+                tx,
+            }),
+        }
+    }
+
+    /// Snapshot of the collected log lines.
+    pub fn logs(&self) -> Vec<String> {
+        self.handle
+            .state
+            .lock()
+            .expect("task state poisoned")
+            .logs
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     pub fn task_id(&self) -> String {
         self.handle.state.lock().expect("task state poisoned").id.clone()
     }

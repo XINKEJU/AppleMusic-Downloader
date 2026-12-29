@@ -1,0 +1,14 @@
+[package]
+name = "amdl-mux"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+description = "Native media decrypt and mux engine for amdl (ported from gamdl's ammuxer)"
+
+[dependencies]
+aes = "0.8"
+cbc = { version = "0.1", features = ["block-padding"] }
+ctr = "0.9"
+cipher = "0.4"
+tempfile = "3"
+thiserror.workspace = true

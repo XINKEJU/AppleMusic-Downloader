@@ -7,8 +7,11 @@
 pub mod apple_music;
 pub mod converter;
 pub mod cookies;
+pub mod download;
+pub mod engine;
 pub mod enums;
 pub mod error;
+pub mod hls;
 pub mod interface;
 pub mod itunes;
 pub mod m3u8;

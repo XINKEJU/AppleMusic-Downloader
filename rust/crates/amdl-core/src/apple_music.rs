@@ -52,6 +52,11 @@ pub struct AppleMusicApi {
 }
 
 impl AppleMusicApi {
+    /// Shared HTTP client (used by the HLS downloader for CDN requests).
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     /// Scrape the developer token from the Apple Music web app bundle.
     pub async fn get_token() -> Result<String, ApiError> {
         let client = reqwest::Client::builder()

@@ -17,3 +17,7 @@ regex.workspace = true
 base64.workspace = true
 url.workspace = true
 widevine = "0.2.0"
+amdl-mux = { path = "../amdl-mux" }
+futures-util.workspace = true
+aes = "0.8"
+cbc = { version = "0.1", features = ["block-padding"] }
