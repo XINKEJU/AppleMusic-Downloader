@@ -11,7 +11,9 @@ dependencies = [
     "fastapi>=0.100",
     "uvicorn>=0.23",
     "pydantic>=2.0",
+    "httpx>=0.24",
     "httpx-retries>=0.6.0",
+    "yt-dlp",
     "certifi",
 ]
 readme = "README.md"

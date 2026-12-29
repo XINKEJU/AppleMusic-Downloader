@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from "react";
+import { apiUrl } from "./service";
 
 type Theme = "dark" | "light";
 
@@ -31,7 +32,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // 启动时从后端恢复 theme
   useEffect(() => {
     if (typeof window === "undefined") return;
-    fetch("/api/settings")
+    fetch(apiUrl("/api/settings"))
       .then((r) => r.json())
       .then((data) => {
         if (data?.theme && data.theme !== theme) {
@@ -46,7 +47,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const setTheme = useCallback((t: Theme) => {
     setThemeState(t);
     localStorage.setItem("amdl_theme", t);
-    fetch("/api/settings", {
+    fetch(apiUrl("/api/settings"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ theme: t }),

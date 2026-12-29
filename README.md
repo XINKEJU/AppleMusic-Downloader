@@ -156,6 +156,10 @@ python -m amdl --server --host 0.0.0.0 --port 8000
 
 服务启动后访问 `http://127.0.0.1:8000` 可查看 API 文档（Swagger UI）。
 
+> **🔒 访问控制**：API 默认仅允许本机回环地址访问。若使用 `--host 0.0.0.0` 或 Docker 部署，必须设置 `AMDL_API_TOKEN`，客户端通过 `Authorization: Bearer <token>` 或 `X-AMDL-Token` 携带令牌，否则非本机请求会被拒绝（403）。`/api/health` 免鉴权。
+>
+> **可覆盖环境变量**：`AMDL_DATA_DIR`（设置、临时目录、自动下载二进制的存放位置）、`AMDL_DEP_SHA256_FILE`（可选依赖 SHA-256 校验清单）、`AMDL_CORS_ORIGINS`（CORS 来源，逗号分隔）。
+
 ### API 端点概览
 
 | 方法      | 路径                     | 说明                                |
@@ -252,8 +256,8 @@ Web 前端提供了一套完整的图形界面，包括：
 - **下载表单** — 支持多 URL 输入、文件浏览选择器（桌面端调用系统对话框）
 - **音频格式选择** — 支持 MP3/FLAC/WAV/AAC 等格式转换
 - **设置持久化** — 每次修改自动保存至后端，刷新不丢失
-- **下载队列** — 实时任务列表、进度条、自动刷新（3 秒间隔）
-- **任务日志** — 可展开查看每个任务的详细运行日志
+- **下载队列** — 实时任务列表、进度条、自动刷新（3 秒间隔）及 WebSocket 单曲细粒度进度
+- **任务日志** — 展开时按需拉取当前任务的详细运行日志（列表轮询不携带全量日志）
 - **依赖检测** — 一键检查 FFmpeg / N_m3u8DL-RE 等外部工具是否就绪
 - **深色风格 UI** — 磨砂玻璃质感、沉浸式暗黑设计
 
@@ -310,14 +314,17 @@ server {
 **Docker 部署：**
 
 ```bash
-# 后端
+# 后端（远程访问务必设置 AMDL_API_TOKEN）
 docker run -d --name amdl-api \
   -p 8000:8000 \
+  -e AMDL_API_TOKEN=change-me \
+  -e AMDL_DATA_DIR=/data \
+  -v /path/to/amdl-data:/data \
   -v /path/to/cookies.txt:/cookies.txt \
   -v /path/to/output:/output \
   --restart unless-stopped \
   python:3.10-slim \
-  sh -c "pip install applemusic-dl && python -m amdl --server --host 0.0.0.0"
+  sh -c "pip install applemusic-dl && python -m amdl server --host 0.0.0.0"
 
 # 前端（使用 Nginx 提供静态文件）
 docker run -d --name amdl-frontend \

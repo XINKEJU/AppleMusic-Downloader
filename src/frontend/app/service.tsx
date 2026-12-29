@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 
 export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 
@@ -34,6 +34,7 @@ export interface FormState {
   no_synced_lyrics: boolean;
   template_folder_album: string;
   template_file_single_disc: string;
+  max_concurrent_downloads?: number;
 }
 
 export interface TaskInfo {
@@ -112,6 +113,7 @@ export const DEFAULT_FORM: FormState = {
   no_synced_lyrics: false,
   template_folder_album: "{album_artist}/{album}",
   template_file_single_disc: "{track:02d} {title}",
+  max_concurrent_downloads: 2,
 };
 
 // ── 状态映射 ──────────────────────────────────────────────────
@@ -196,6 +198,7 @@ export function useSubmitTask(onSuccess?: () => void) {
       audio_format: form.audio_format || null,
       template_folder_album: form.template_folder_album || "{album_artist}/{album}",
       template_file_single_disc: form.template_file_single_disc || "{track:02d} {title}",
+      max_concurrent_downloads: form.max_concurrent_downloads ?? 2,
     };
 
     let res: Response;
@@ -242,6 +245,29 @@ export function useTasks() {
   return { tasks, refresh };
 }
 
+// ── 单个任务详情（按需拉取日志） ─────────────────────────────
+
+export function useTaskLogs(taskId: string | null) {
+  const [logs, setLogs] = useState<string[]>([]);
+
+  const refresh = useCallback(async () => {
+    if (!taskId) {
+      setLogs([]);
+      return;
+    }
+    try {
+      const res = await fetch(apiUrl(`/api/tasks/${taskId}`));
+      if (!res.ok) return;
+      const data = (await res.json()) as TaskInfo;
+      setLogs(Array.isArray(data.logs) ? data.logs : []);
+    } catch {
+      /* backend not ready */
+    }
+  }, [taskId]);
+
+  return { logs, refresh };
+}
+
 // ── 取消任务 ──────────────────────────────────────────────────
 
 export function useCancelTask(onDone?: () => void) {
@@ -275,6 +301,64 @@ export function useDependencyCheck() {
   }, []);
 
   return { deps, check };
+}
+
+// ── 单曲细粒度进度（WebSocket） ─────────────────────────────
+
+export interface ItemProgress {
+  title?: string;
+  percent?: number | null;
+  downloaded_bytes?: number;
+  total_bytes?: number;
+}
+
+export function useItemProgress(taskId: string | null) {
+  const [progress, setProgress] = useState<ItemProgress | null>(null);
+
+  useEffect(() => {
+    if (!taskId || typeof window === "undefined") return;
+    const httpUrl = apiUrl(`/api/ws/${taskId}`);
+    const wsUrl = httpUrl.replace(/^http/, "ws");
+    let ws: WebSocket | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    const connect = () => {
+      if (disposed) return;
+      try {
+        ws = new WebSocket(wsUrl);
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data?.type === "item_progress") {
+              setProgress({
+                title: data.title,
+                percent: data.percent,
+                downloaded_bytes: data.downloaded_bytes,
+                total_bytes: data.total_bytes,
+              });
+            } else if (data?.type === "status" && data.status !== "running") {
+              setProgress(null);
+            }
+          } catch { /* ignore malformed frames */ }
+        };
+        ws.onclose = () => {
+          if (!disposed) retry = setTimeout(connect, 3000);
+        };
+      } catch {
+        retry = setTimeout(connect, 3000);
+      }
+    };
+    connect();
+
+    return () => {
+      disposed = true;
+      if (retry) clearTimeout(retry);
+      ws?.close();
+    };
+  }, [taskId]);
+
+  return taskId ? progress : null;
 }
 
 // ── 检查更新 ──────────────────────────────────────────────────

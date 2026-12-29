@@ -6,7 +6,8 @@ Download URLs point to well-known static builds — no build tools needed.
 
 from __future__ import annotations
 
-import io
+import hashlib
+import json
 import logging
 import os
 import platform
@@ -15,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import zipfile
 from pathlib import Path
@@ -41,18 +43,30 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 def _get_data_dir() -> Path:
     """Return a writable data directory persistent across runs.
 
-    - PyInstaller bundle: uses OS-specific app data dir (read-write).
-    - Development / pip install: uses the project root (BASE_DIR).
+    - ``AMDL_DATA_DIR``: explicit override (highest priority).
+    - PyInstaller bundle: OS-specific app data dir (read-write).
+    - Source checkout (has ``pyproject.toml`` and ``src/amdl``): project root.
+    - pip-installed package: OS-specific user app data dir, never the Python
+      installation directory (which may be read-only or shared across users).
     """
+    override = os.environ.get("AMDL_DATA_DIR", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+
+    app = "AppleMusicDownloader"
+    if sys.platform == "win32":
+        user_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / app
+    elif sys.platform == "darwin":
+        user_data = Path.home() / "Library" / "Application Support" / app
+    else:
+        user_data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / app
+
     if getattr(sys, "frozen", False):
-        app = "AppleMusicDownloader"
-        if sys.platform == "win32":
-            return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / app
-        elif sys.platform == "darwin":
-            return Path.home() / "Library" / "Application Support" / app
-        else:
-            return Path.home() / ".local" / "share" / app
-    return BASE_DIR
+        return user_data
+
+    if (BASE_DIR / "pyproject.toml").is_file() and (BASE_DIR / "src" / "amdl").is_dir():
+        return BASE_DIR
+    return user_data
 
 
 _DATA_DIR = _get_data_dir()
@@ -389,8 +403,29 @@ class _DownloadReport:
         self.error = error
 
 
+def _expected_sha256(dep_name: str, url: str) -> str | None:
+    """Optionally verify downloaded binaries against a local SHA-256 manifest.
+
+    Set ``AMDL_DEP_SHA256_FILE`` to a JSON file mapping either a dependency
+    name or an exact download URL to a hex digest (e.g.
+    ``{"ffmpeg": "<sha256>", "https://.../N_m3u8DL-RE.zip": "<sha256>"}``).
+    """
+    manifest_path = os.environ.get("AMDL_DEP_SHA256_FILE", "").strip()
+    if not manifest_path:
+        return None
+    try:
+        data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            value = data.get(url) or data.get(dep_name)
+            if isinstance(value, str) and len(value.strip()) == 64:
+                return value.strip().lower()
+    except Exception as e:
+        logger.warning("Could not read dependency SHA-256 manifest: %s", e)
+    return None
+
+
 def _download_and_extract(dep: DependencyDef) -> _DownloadReport:
-    """Try each URL in dep.download_urls until one works."""
+    """Try each URL in dep.download_urls until one works (streaming to disk)."""
     exe_name = dep.exe_name
     dest = _ensure_bin_dir() / exe_name
 
@@ -401,36 +436,43 @@ def _download_and_extract(dep: DependencyDef) -> _DownloadReport:
     for url in dep.download_urls:
         logger.info("Downloading %s from %s …", dep.name, url)
         _progress.update(dep.name, "downloading", 0)
+        tmp_path: Path | None = None
 
         try:
-            with httpx.Client(
-                follow_redirects=True,
-                timeout=120.0,
-                headers={"User-Agent": "amdl/2.0"},
-            ) as client:
-                with client.stream("GET", url) as resp:
-                    resp.raise_for_status()
-                    total = int(resp.headers.get("Content-Length", 0))
-                    buf = io.BytesIO()
-                    downloaded = 0
-                    for chunk in resp.iter_bytes(64 * 1024):
-                        buf.write(chunk)
-                        downloaded += len(chunk)
-                        if total:
-                            _progress.update(dep.name, "downloading", min(downloaded / total * 100, 99))
+            expected_hash = _expected_sha256(dep.name, url)
+            hasher = hashlib.sha256() if expected_hash else None
+            with tempfile.NamedTemporaryFile(delete=False, dir=_ensure_bin_dir()) as tmp:
+                tmp_path = Path(tmp.name)
+                with httpx.Client(
+                    follow_redirects=True,
+                    timeout=120.0,
+                    headers={"User-Agent": "amdl/2.0"},
+                ) as client:
+                    with client.stream("GET", url) as resp:
+                        resp.raise_for_status()
+                        total = int(resp.headers.get("Content-Length", 0))
+                        downloaded = 0
+                        for chunk in resp.iter_bytes(64 * 1024):
+                            tmp.write(chunk)
+                            if hasher:
+                                hasher.update(chunk)
+                            downloaded += len(chunk)
+                            if total:
+                                _progress.update(dep.name, "downloading", min(downloaded / total * 100, 99))
+
+            if hasher and expected_hash and hasher.hexdigest() != expected_hash:
+                raise ValueError(f"SHA-256 mismatch for {dep.name} from {url}")
 
             _progress.update(dep.name, "extracting", 90)
-            data = buf.getvalue()
-
             if dep.archive_type == "zip":
-                _extract_from_zip(data, dep, dest)
+                _extract_from_zip(tmp_path, dep, dest)
             elif dep.archive_type in ("targz", "tarxz"):
-                _extract_from_tar(data, dep, dest)
+                _extract_from_tar(tmp_path, dep, dest)
             elif dep.archive_type == "dmg":
                 return _DownloadReport(False, error=f"DMG extraction not supported: {url}")
             else:
                 # raw binary (e.g. N_m3u8DL-RE.exe from R2)
-                dest.write_bytes(data)
+                dest.write_bytes(tmp_path.read_bytes())
                 _make_executable(dest)
 
             if dest.exists():
@@ -442,51 +484,47 @@ def _download_and_extract(dep: DependencyDef) -> _DownloadReport:
             logger.warning("Failed to download from %s: %s", url, e)
             _progress.update(dep.name, "downloading", 0, f"Retrying… ({type(e).__name__})")
             continue  # try next URL
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
 
     _progress.update(dep.name, "error", 0, "All download sources failed")
     return _DownloadReport(False, error="All download sources failed")
 
 
-def _extract_from_zip(data: bytes, dep: DependencyDef, dest: Path) -> None:
-    """Extract a member from a zip archive."""
-    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+def _extract_from_zip(archive: Path, dep: DependencyDef, dest: Path) -> None:
+    """Extract a single member from a zip archive without writing other paths."""
+    with zipfile.ZipFile(archive) as zf:
         for name in zf.namelist():
-            p = Path(name)
             if name.endswith("/"):
                 continue
-            if dep.extract_filter and dep.extract_filter(name):
-                member = zf.read(name)
-                dest.write_bytes(member)
-                _make_executable(dest)
-                return
-            # fallback: match by filename
-            if p.name == dep.exe_name:
-                member = zf.read(name)
-                dest.write_bytes(member)
+            member_path = Path(name)
+            if ".." in member_path.parts or member_path.is_absolute():
+                continue
+            if (dep.extract_filter and dep.extract_filter(name)) or member_path.name == dep.exe_name:
+                dest.write_bytes(zf.read(name))
                 _make_executable(dest)
                 return
 
 
-def _extract_from_tar(data: bytes, dep: DependencyDef, dest: Path, mode: str = "r:gz") -> None:
-    """Extract a member from a tar archive."""
+def _extract_from_tar(archive: Path, dep: DependencyDef, dest: Path, mode: str = "r:gz") -> None:
+    """Extract a single member from a tar archive without path traversal."""
     if dep.archive_type == "tarxz":
         mode = "r:xz"
-    with tarfile.open(fileobj=io.BytesIO(data), mode=mode) as tf:
+    kwargs = {"filter": "data"} if sys.version_info >= (3, 12) else {}
+    with tarfile.open(archive, mode=mode) as tf:
         for member in tf.getmembers():
-            if member.isdir():
+            if not member.isfile():
                 continue
-            if dep.extract_filter and dep.extract_filter(member.name):
-                tf.extract(member, path=dest.parent)
-                extracted = dest.parent / member.name
-                if extracted != dest:
-                    extracted.rename(dest)
-                _make_executable(dest)
-                return
-            if Path(member.name).name == dep.exe_name:
-                tf.extract(member, path=dest.parent)
-                extracted = dest.parent / member.name
-                if extracted != dest:
-                    extracted.rename(dest)
+            member_path = Path(member.name)
+            if ".." in member_path.parts or member_path.is_absolute():
+                continue
+            if (dep.extract_filter and dep.extract_filter(member.name)) or member_path.name == dep.exe_name:
+                source = tf.extractfile(member, **kwargs)
+                if source is None:
+                    continue
+                with source:
+                    dest.write_bytes(source.read())
                 _make_executable(dest)
                 return
 

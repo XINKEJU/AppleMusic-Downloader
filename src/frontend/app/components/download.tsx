@@ -1,8 +1,8 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import TagInput from "./TagInput";
-import { FormState, DEFAULT_FORM, useSubmitTask } from "../service";
+import { FormState, DEFAULT_FORM, useSubmitTask, apiUrl } from "../service";
 import { useI18n } from "../i18n";
 import { useToast } from "./Toast";
 
@@ -34,6 +34,7 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
   const submitTask = useSubmitTask();
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [hover, setHover] = useState(false);
+  const loadedRef = useRef(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -41,7 +42,7 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
     // 恢复上次的 url 输入
     const savedUrls = sessionStorage.getItem("amdl_pending_urls") || "";
 
-    fetch("/api/settings")
+    fetch(apiUrl("/api/settings"))
       .then((r) => r.json())
       .then((data) => {
         setForm(() => ({
@@ -50,26 +51,30 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
           urls: savedUrls,
         }));
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { loadedRef.current = true; });
   }, []);
 
-  const set = (key: keyof FormState, value: string) => {
-    setForm((prev) => {
-      const next = { ...prev, [key]: value };
-      // 排除 urls 字段，不保存到后端 settings
-      const { urls: _unused, ...rest } = next;
-      void _unused;
-      // 随时保存 urls 到 sessionStorage
-      if (key === "urls") {
-        sessionStorage.setItem("amdl_pending_urls", value);
-      }
-      fetch("/api/settings", {
+  // 去抖保存设置：不在 setForm updater 内发请求，避免重复写入与乱序覆盖
+  useEffect(() => {
+    if (!loadedRef.current) return;
+    const { urls: _unused, ...rest } = form;
+    void _unused;
+    const timer = setTimeout(() => {
+      fetch(apiUrl("/api/settings"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(rest),
       }).catch(() => {});
-      return next;
-    });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [form]);
+
+  const set = (key: keyof FormState, value: string) => {
+    if (key === "urls" && typeof window !== "undefined") {
+      sessionStorage.setItem("amdl_pending_urls", value);
+    }
+    setForm((prev) => ({ ...prev, [key]: value }));
   };
 
   const handleSubmit = async () => {

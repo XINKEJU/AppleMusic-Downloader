@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { useTasks, useCancelTask, statusColor } from "../service";
+import { useTasks, useCancelTask, useTaskLogs, useItemProgress, statusColor, type ItemProgress } from "../service";
 import { useI18n } from "../i18n";
 import type { TaskInfo } from "../service";
 
@@ -81,7 +81,7 @@ export default function Queue() {
         {/* Tasks list */}
         <div className="space-y-2">
           {tasks.map((task) => (
-            <TaskRow
+            <TaskRowContainer
               key={task.id}
               task={task}
               expanded={expanded === task.id}
@@ -97,15 +97,54 @@ export default function Queue() {
   );
 }
 
-// ── TaskRow ──
+// ── TaskRowContainer: fetch logs only for the expanded task ──
 
-function TaskRow({
+function TaskRowContainer({
   task,
   expanded,
   onToggle,
   onCancel,
 }: {
   task: TaskInfo;
+  expanded: boolean;
+  onToggle: () => void;
+  onCancel: () => void;
+}) {
+  const { logs, refresh } = useTaskLogs(expanded ? task.id : null);
+  const itemProgress = useItemProgress(task.status === "running" ? task.id : null);
+
+  useEffect(() => {
+    if (!expanded) return;
+    refresh();
+    const timer = setInterval(refresh, 3000);
+    return () => clearInterval(timer);
+  }, [expanded, refresh]);
+
+  return (
+    <TaskRow
+      task={task}
+      logs={logs}
+      itemProgress={itemProgress}
+      expanded={expanded}
+      onToggle={onToggle}
+      onCancel={onCancel}
+    />
+  );
+}
+
+// ── TaskRow ──
+
+function TaskRow({
+  task,
+  logs,
+  itemProgress,
+  expanded,
+  onToggle,
+  onCancel,
+}: {
+  task: TaskInfo;
+  logs: string[];
+  itemProgress: ItemProgress | null;
   expanded: boolean;
   onToggle: () => void;
   onCancel: () => void;
@@ -127,13 +166,13 @@ function TaskRow({
   const isRunning = task.status === "running" || task.status === "pending";
 
   const handleCopyLogs = useCallback(async () => {
-    if (!task.logs || task.logs.length === 0) return;
+    if (!logs || logs.length === 0) return;
     try {
-      await navigator.clipboard.writeText(task.logs.join("\n"));
+      await navigator.clipboard.writeText(logs.join("\n"));
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch { /* clipboard not available */ }
-  }, [task.logs]);
+  }, [logs]);
 
   return (
     <div className="card">
@@ -162,6 +201,16 @@ function TaskRow({
                 ? t("queue.parsing_playlist")
                 : t("queue.parsing_progress", { completed: parsing.completed, total: parsing.total })}
               {parsing.current_title && ` · ${parsing.current_title}`}
+            </p>
+          )}
+          {itemProgress?.title && (
+            <p
+              className="mt-1 truncate text-[10.5px]"
+              style={{ color: "var(--text-muted)" }}
+              title={itemProgress.title}
+            >
+              {itemProgress.title}
+              {itemProgress.percent != null && ` · ${Math.round(itemProgress.percent)}%`}
             </p>
           )}
           {pct > 0 && (
@@ -212,7 +261,7 @@ function TaskRow({
         }}
       >
         <div className="border-t px-4 py-3" style={{ borderColor: "var(--card-border)" }}>
-          {task.logs && task.logs.length > 0 ? (
+          {logs && logs.length > 0 ? (
             <>
               <div className="mb-2 flex justify-end">
                 <button
@@ -224,7 +273,7 @@ function TaskRow({
                 </button>
               </div>
               <div className="max-h-[300px] overflow-y-auto rounded p-3 font-mono text-[10.5px] leading-relaxed" style={{ background: "var(--log-bg)", color: "var(--log-text)" }}>
-                {task.logs.map((line, i) => (
+                {logs.map((line, i) => (
                   <div key={i} className="break-all">
                     {line}
                   </div>

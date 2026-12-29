@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.5.2] — 2026-12-29
+
+### Security
+- Added `AMDL_API_TOKEN` access control; non-loopback `/api/*` and WebSocket access is denied unless a token is configured and presented
+- Restricted custom executable paths in `/api/dependencies` to a known binary-name whitelist, preventing arbitrary program execution
+- Hardened dependency archive extraction (streaming to disk, path-traversal guards, optional SHA-256 manifest)
+
+### Fixed
+- pip-installed packages now store settings/bin/temp in an OS-specific user data directory instead of the Python installation directory (`AMDL_DATA_DIR` override supported)
+- Custom `ffmpeg_path` is now honoured; `ffprobe` is included in dependency checks
+- Relative `cookies_path` resolution now matches validation in packaged apps
+- Conversion failures are counted as task errors and successful conversions replace the source file
+- Task cancellation now terminates active download/conversion child processes
+- Frontend requests consistently use `apiUrl()`; settings saves are debounced; queue list no longer ships full logs on every poll
+
+### Changed
+- Unified CLI and API/GUI download enhancements (pagination, cover fallback, TTML/syllable lyrics, duration verification, retries, thread-based `download_stream`)
+- Single `DownloadOptions` model replaces duplicated request/parameter definitions
+- Concurrent downloads (`max_concurrent_downloads`, default 2) and per-item WebSocket progress
+- Bounded task logs (2000 lines) and finished-task history (50 entries)
+- Synchronised `docs/api.md`, `requirements.txt` and `pyproject.toml`
+
 ## [2.5.0] — 2026-09-25
 
 ### Added

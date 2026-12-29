@@ -1,6 +1,21 @@
 # AMDL API Guide
 
-Base URL: `http://127.0.0.1:8000`
+> 对齐版本：`2.5.2`（`src/amdl/__init__.py`）  
+> Base URL: `http://127.0.0.1:8000`
+
+---
+
+## 鉴权与访问控制
+
+AMDL 默认仅允许本机回环地址（`127.0.0.1` / `::1` / `localhost`）访问 `/api/*`。
+
+- 需要局域网/公网访问时，设置环境变量 `AMDL_API_TOKEN`，并在请求中携带以下任一形式：
+  - `Authorization: Bearer <token>`
+  - `X-AMDL-Token: <token>`
+  - `?token=<token>`（供 WebSocket 使用）
+- 设置 token 后，非回环客户端必须提供正确 token，否则返回 `403`；未设置 token 时非回环客户端一律 `403`。
+- `/api/health` 免鉴权，供容器健康检查使用；WebSocket `/api/ws/{task_id}` 使用同一鉴权规则。
+- `/api/dependencies` 的自定义可执行文件路径仅接受白名单文件名（ffmpeg、ffprobe、MP4Box、N_m3u8DL-RE）。
 
 ---
 
@@ -8,83 +23,66 @@ Base URL: `http://127.0.0.1:8000`
 
 ### GET /api/health
 
-Health check.
+健康检查（免鉴权）。
 
-**Response:**
 ```json
-{
-  "status": "ok",
-  "version": "2.0.0"
-}
+{"status": "ok", "version": "2.5.2"}
 ```
-
----
 
 ### GET /api/info
 
-Get supported options for dynamic rendering.
+获取支持的枚举与转换格式（动态渲染用）。
 
-**Response:**
 ```json
 {
-  "api_version": "2.0.0",
-  "supported_codecs_song": [
-    {"value": "AAC_WEB", "label": "AAC_WEB"},
-    {"value": "AAC_ALAC", "label": "AAC_ALAC"},
-    {"value": "AAC_256K", "label": "AAC_256K"}
-  ],
-  "supported_codecs_music_video": [...],
-  "supported_cover_formats": [...],
-  "supported_download_modes": [...],
-  "supported_audio_conversion_formats": ["mp3","flac","wav","aac","m4a","ogg","alac"],
-  "supported_video_conversion_formats": ["mp4","mov","mkv","avi","webm"]
+  "api_version": "2.5.2",
+  "supported_codecs_song": [{"value": "aac-web", "label": "AAC_WEB"}],
+  "supported_codecs_music_video": [{"value": "h264", "label": "H264"}],
+  "supported_cover_formats": [{"value": "jpg", "label": "JPG"}],
+  "supported_download_modes": [{"value": "ytdlp", "label": "YTDLP"}],
+  "supported_audio_conversion_formats": ["mp3", "flac", "wav", "aac", "m4a", "ogg", "wma", "alac"],
+  "supported_video_conversion_formats": ["mp4", "mov", "mkv", "avi", "wmv", "flv", "webm"]
 }
 ```
 
----
+### GET /api/settings / POST /api/settings
+
+读取/合并保存用户偏好设置（JSON 对象，按 key 增量合并）。
 
 ### GET /api/dependencies
 
-Check external dependencies (ffmpeg, N_m3u8DL-RE).
+检查外部依赖是否就绪。
 
-**Query params:**
+| 参数 | 说明 |
+|---|---|
+| `ffmpeg_path` | 自定义 ffmpeg 路径（仅白名单文件名） |
+| `ffprobe_path` | 自定义 ffprobe 路径 |
+| `mp4box_path` | 自定义 MP4Box 路径 |
+| `nm3u8dlre_path` | 自定义 N_m3u8DL-RE 路径 |
 
-| Param | Type | Default | Description |
-|---|---|---|---|
-| `ffmpeg_path` | string | `""` | Custom ffmpeg path |
-| `nm3u8dlre_path` | string | `""` | Custom N_m3u8DL-RE path |
-
-**Response:**
 ```json
 {
   "all_ok": true,
   "dependencies": [
-    {
-      "name": "ffmpeg",
-      "found": true,
-      "path": "/opt/homebrew/bin/ffmpeg",
-      "version": "ffmpeg version 7.0 ..."
-    },
-    {
-      "name": "N_m3u8DL-RE",
-      "found": false,
-      "path": null,
-      "version": null
-    }
+    {"name": "ffmpeg", "found": true, "path": "/opt/homebrew/bin/ffmpeg", "version": "ffmpeg version ..."},
+    {"name": "ffprobe", "found": true, "path": "/opt/homebrew/bin/ffprobe", "version": "ffprobe version ..."},
+    {"name": "MP4Box", "found": false, "path": null, "version": null},
+    {"name": "N_m3u8DL-RE", "found": true, "path": "...", "version": "..."}
   ]
 }
 ```
 
----
+### GET /api/dependencies/download-progress
+
+获取启动时自动下载依赖的进度。
+
+### GET /api/system/check-update?force=false
+
+检查 GitHub Releases 最新版本（结果缓存 10 分钟）。
 
 ### DELETE /api/temp
 
-Clean the temp directory.
-
-**Response:**
-```json
-{"message": "Cleaned 15 items from temp directory"}
-```
+清理临时目录。
 
 ---
 
@@ -92,126 +90,61 @@ Clean the temp directory.
 
 ### POST /api/tasks
 
-Submit a download task.
-
-**Request body:**
+提交下载任务。请求体为 `DownloadOptions`（唯一定义见 `src/amdl/options.py`），常用字段：
 
 ```json
 {
   "urls": ["https://music.apple.com/us/album/xxx"],
   "cookies_path": "/path/to/cookies.txt",
-
   "output_path": "./Apple Music",
   "temp_path": "./temp",
   "ffmpeg_path": "ffmpeg",
   "nm3u8dlre_path": "N_m3u8DL-RE",
-
-  "download_mode": "YTDLP",
-  "codec_song": "AAC_WEB",
-  "codec_music_video": "H264",
-  "quality_uploaded_video": "BEST",
-  "synced_lyrics_format": "LRC",
-  "cover_format": "JPG",
+  "max_concurrent_downloads": 2,
+  "download_mode": "ytdlp",
+  "codec_song": "aac-web",
+  "codec_music_video": "h264",
+  "quality_uploaded_video": "best",
+  "synced_lyrics_format": "lrc",
+  "cover_format": "jpg",
   "cover_size": 1200,
-
   "audio_format": null,
   "video_format": null,
-
   "overwrite": false,
   "save_cover": false,
   "save_playlist": false,
+  "synced_lyrics_only": false,
   "no_synced_lyrics": false,
-  "language": "en-US"
+  "read_urls_as_txt": false,
+  "language": "en-US",
+  "log_level": "INFO"
 }
 ```
 
-**Required fields:** `urls`, `cookies_path`
+**必填**：`urls`、`cookies_path`。完整字段及校验器见 `src/amdl/options.py`。  
+**枚举**：`download_mode`: `ytdlp` / `nm3u8dlre`；`cover_format`: `jpg` / `png` / `raw`；其余枚举见 `/api/info`。
 
-**Optional fields with defaults shown above.** Omit or pass `null` for defaults.
+响应：`{"task_id": "...", "status": "pending", "message": "Task submitted"}`
 
-**Enum values:**
+> `disable_music_video_skip` 为兼容保留字段，gamdl 3.x 无对应实现，提交后会被忽略。
 
-| Field | Options |
-|---|---|
-| `download_mode` | `YTDLP`, `FFMPEG` |
-| `codec_song` | See `/api/info` |
-| `codec_music_video` | See `/api/info` |
-| `cover_format` | `JPG`, `PNG`, `WEBP`, `TIFF` |
-| `audio_format` | `mp3`, `flac`, `wav`, `aac`, `m4a`, `ogg`, `alac`, or `null` |
-| `video_format` | `mp4`, `mov`, `mkv`, `avi`, `webm`, or `null` |
+### GET /api/tasks?include_logs=false
 
-**Response:**
-```json
-{
-  "task_id": "task-abc123",
-  "status": "pending",
-  "message": "Task submitted"
-}
-```
+获取任务列表（按创建时间倒序）。默认**不返回日志**以控制轮询体积；设为 `true` 时包含每个任务最近 2000 条日志。已结束任务最多保留 50 条。
 
----
-
-### GET /api/tasks
-
-List all tasks (newest first).
-
-**Response:**
-```json
-{
-  "tasks": [
-    {
-      "id": "task-abc123",
-      "status": "running",
-      "progress": {"completed": 3, "total": 10, "percent": 30.0},
-      "parsing": null,
-      "error_count": 0,
-      "message": "Downloading track 4 of 10 ...",
-      "created_at": "2026-07-05T12:00:00Z",
-      "updated_at": "2026-07-05T12:01:15Z",
-      "urls": ["https://music.apple.com/us/album/xxx"]
-    }
-  ],
-  "total": 1
-}
-```
-
-**Task status values:** `pending`, `running`, `completed`, `failed`, `cancelled`
-
-While resolving a playlist, `parsing` contains `completed`, `total`, and `current_title`.
-The total is `null` until the track list is available. Resolved entries include
-unavailable tracks, and repeated tracks count separately. `current_title` is
-the title of the track being resolved or just resolved, when available.
-Each playlist starts a fresh count. The field is `null` outside playlist parsing.
-`progress` continues to report download progress.
-
----
+播放列表解析期间 `parsing` 包含 `completed`、`total`、`current_title`；`total` 在曲目列表可用前为 `null`。`progress` 同时报告下载进度。
 
 ### GET /api/tasks/{task_id}
 
-Get details of a specific task.
+获取单个任务详情（含日志）。任务不存在返回 404。
 
-**Response:** Same as single task object in list response above.
+### DELETE /api/tasks/{task_id}?delete=false
 
-**Error (404):**
-```json
-{"detail": "Task not found: task-xxx"}
-```
+取消等待中/运行中的任务（同时终止关联的下载子进程）；`delete=true` 或对已结束任务调用时直接移除记录。
 
----
+### DELETE /api/tasks
 
-### DELETE /api/tasks/{task_id}
-
-Cancel a pending or running task.
-
-**Response:**
-```json
-{"message": "Task cancelled", "task_id": "task-abc123"}
-```
-
-**Error (404):**
-```json
-{"detail": "Task not found or finished: task-xxx"}
-```
+清空所有已结束任务。
 
 ---
 
@@ -219,83 +152,50 @@ Cancel a pending or running task.
 
 ### WS /api/ws/{task_id}
 
-Real-time playlist parsing and download progress stream.
+实时进度推送（需满足鉴权规则）。消息类型：
 
-Connect after submitting a task via `POST /api/tasks`.
+| `type` | 说明 |
+|---|---|
+| `subscribed` | 订阅成功，附带当前快照 |
+| `parsing` | 播放列表解析进度（`{completed, total, current_title}`，结束时为 `null`） |
+| `item_progress` | 当前曲目下载进度（`{title, percent, downloaded_bytes, total_bytes}`） |
+| `progress` | 整体曲目进度（`{completed, total, percent}`） |
+| `status` | 任务状态变更（含日志与错误数） |
+| `error` | 任务不存在 |
 
-**Messages received from server:**
-
-```json
-// Initial state on connect
-{"type": "subscribed", "task_id": "task-abc123", "status": "pending", "progress": {...}, "parsing": null}
-
-// Playlist parsing update
-{"type": "parsing", "task_id": "task-abc123", "parsing": {"completed": 2, "total": 10, "current_title": "Track title"}}
-
-// Playlist parsing finished
-{"type": "parsing", "task_id": "task-abc123", "parsing": null}
-
-// Progress update
-{"type": "progress", "completed": 5, "total": 10, "percent": 50.0}
-
-// Status change
-{"type": "status", "status": "completed", "message": "Done", "parsing": null}
-
-// Error
-{"type": "error", "message": "Task not found"}
-```
-
-**Messages sent by client:**
-
-```json
-// Keep-alive ping
-{"type": "ping"}
-
-// Server responds
-{"type": "pong"}
-```
+客户端可发送 `{"type": "ping"}`，服务端回复 `{"type": "pong"}`。
 
 ---
 
 ## Static Files (Desktop Mode)
 
-When running in desktop mode (`--desktop`), the API also serves the Next.js frontend build:
+桌面模式（`--desktop`）下 API 同时提供 Next.js 前端构建产物：
 
 | Route | Serves |
 |---|---|
 | `GET /` | `src/frontend/out/index.html` |
-| `GET /*` | `src/frontend/out/*` (SPA fallback) |
-
-No separate frontend dev server needed.
+| `GET /*` | `src/frontend/out/*`（SPA fallback） |
 
 ---
 
 ## Quick Start
 
 ```bash
-# Terminal 1: Start backend
-python src/amdl/server.py
+# 启动 API（远程访问务必设置 AMDL_API_TOKEN）
+AMDL_API_TOKEN=my-secret python -m amdl server --host 0.0.0.0 --port 8000
 
-# Or start as desktop app (requires npm run build first)
-python src/amdl/server.py --desktop
+# 本机桌面应用
+python -m amdl desktop
 
-# Test health
+# 健康检查
 curl http://127.0.0.1:8000/api/health
 
-# Check dependencies
-curl http://127.0.0.1:8000/api/dependencies
+# 带鉴权调用示例
+curl -H "X-AMDL-Token: my-secret" http://127.0.0.1:8000/api/dependencies
 
-# Submit a download task
+# 提交下载任务
 curl -X POST http://127.0.0.1:8000/api/tasks \
   -H "Content-Type: application/json" \
+  -H "X-AMDL-Token: my-secret" \
   -d '{"urls":["https://music.apple.com/us/album/xxx"],"cookies_path":"/path/to/cookies.txt"}'
-
-# List tasks
-curl http://127.0.0.1:8000/api/tasks
-
-# Cancel a task
-curl -X DELETE http://127.0.0.1:8000/api/tasks/task-abc123
-
-# Clean temp
-curl -X DELETE http://127.0.0.1:8000/api/temp
 ```

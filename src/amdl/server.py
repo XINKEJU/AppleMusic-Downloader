@@ -16,10 +16,11 @@ from pathlib import Path
 if sys.platform == "win32":
     os.environ.setdefault("ANYIO_BACKEND", "asyncio")
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel, Field, field_validator, ValidationInfo
+from pydantic import BaseModel, Field
+from starlette.middleware.base import BaseHTTPMiddleware
 
 from amdl.enums import (
     CoverFormat,
@@ -111,196 +112,60 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# ── Access control ───────────────────────────────────────
+# AMDL is a local-first tool that accepts file paths and launches binaries.
+# When AMDL_API_TOKEN is set, every /api/* request (except /api/health) must
+# present it via Authorization: Bearer <token>, X-AMDL-Token, or ?token=.
+# Without a token, only loopback clients may call the API — binding to
+# 0.0.0.0 alone never exposes an unauthenticated remote API.
+_API_TOKEN: str = os.environ.get("AMDL_API_TOKEN", "").strip()
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+
+
+def _is_loopback_client(host: str | None) -> bool:
+    if not host:
+        return False
+    return host in _LOOPBACK_HOSTS or host.startswith("127.") or host == "::ffff:127.0.0.1"
+
+
+def _check_api_access(request_or_ws: Request | WebSocket) -> bool:
+    """Return True when the caller is allowed to use /api/*."""
+    path = request_or_ws.url.path
+    if path == "/api/health":
+        return True
+    client_host = request_or_ws.client.host if request_or_ws.client else None
+    if _API_TOKEN:
+        supplied = (
+            request_or_ws.headers.get("x-amdl-token")
+            or request_or_ws.headers.get("authorization", "").removeprefix("Bearer ").removeprefix("bearer ")
+            or request_or_ws.query_params.get("token")
+            or ""
+        )
+        return supplied == _API_TOKEN
+    return _is_loopback_client(client_host)
+
+
+class ApiAccessMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if request.url.path.startswith("/api/") and not _check_api_access(request):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "API access denied: set AMDL_API_TOKEN or connect from loopback"},
+            )
+        return await call_next(request)
+
+
+app.add_middleware(ApiAccessMiddleware)
+
 
 # ═══════════════════════════════════════════════════════════════
 # Models
 # ═══════════════════════════════════════════════════════════════
 
-class DownloadRequest(BaseModel):
-    urls: list[str] = Field(..., min_length=1)
-    cookies_path: str = Field(...)
-    output_path: str = Field(default="./Apple Music")
-    temp_path: str = Field(default="./temp")
-    wvd_path: str | None = Field(default=None)
-    nm3u8dlre_path: str = Field(default="N_m3u8DL-RE")
-    ffmpeg_path: str = Field(default="ffmpeg")
-    mp4box_path: str = Field(default="MP4Box")
-    download_mode: DownloadMode = Field(default=DownloadMode.YTDLP)
-    codec_song: SongCodec = Field(default=SongCodec.AAC_WEB)
-    codec_music_video: MusicVideoCodec = Field(default=MusicVideoCodec.H264)
-    quality_post: UploadedVideoQuality = Field(default=UploadedVideoQuality.BEST, alias="quality_uploaded_video")
-    synced_lyrics_format: SyncedLyricsFormat = Field(default=SyncedLyricsFormat.LRC)
-    cover_format: CoverFormat = Field(default=CoverFormat.JPG)
-    cover_size: int = Field(default=1200, ge=50, le=5000)
-    truncate: int | None = Field(default=None, ge=0)
-    audio_format: str | None = Field(default=None)
-    video_format: str | None = Field(default=None)
-    template_folder_album: str = Field(default="{album_artist}/{album}")
-    template_folder_compilation: str = Field(default="Compilations/{album}")
-    template_file_single_disc: str = Field(default="{track:02d} {title}")
-    template_file_multi_disc: str = Field(default="{disc}-{track:02d} {title}")
-    template_folder_no_album: str = Field(default="{artist}/Unknown Album")
-    template_file_no_album: str = Field(default="{title}")
-    template_file_playlist: str = Field(default="Playlists/{playlist_artist}/{playlist_title}")
-    template_date: str = Field(default="%Y-%m-%dT%H:%M:%SZ")
-    exclude_tags: str | None = Field(default=None)
-    overwrite: bool = Field(default=False)
-    save_cover: bool = Field(default=False)
-    save_playlist: bool = Field(default=False)
-    synced_lyrics_only: bool = Field(default=False)
-    no_synced_lyrics: bool = Field(default=False)
-    disable_music_video_skip: bool = Field(default=False)
-    read_urls_as_txt: bool = Field(default=False)
-    language: str = Field(default="en-US")
-    log_level: str = Field(default="INFO")
+# DownloadRequest is the single Pydantic model defined in amdl.options.
+from amdl.options import DownloadOptions  # noqa: E402
 
-    model_config = {"populate_by_name": True}
-
-    @field_validator("codec_song", mode="before")
-    @classmethod
-    def _coerce_song_codec(cls, v):
-        if isinstance(v, str):
-            v_clean = v.strip().lower().replace("_", "-")
-            for c in SongCodec:
-                if c.value.lower() == v_clean or c.name.lower() == v.strip().lower():
-                    return c
-        return v
-
-    @field_validator("codec_music_video", mode="before")
-    @classmethod
-    def _coerce_mv_codec(cls, v):
-        if isinstance(v, str):
-            v_clean = v.strip().lower().replace("_", "-")
-            for c in MusicVideoCodec:
-                if c.value.lower() == v_clean or c.name.lower() == v.strip().lower():
-                    return c
-        return v
-
-    @field_validator("download_mode", mode="before")
-    @classmethod
-    def _coerce_download_mode(cls, v):
-        if isinstance(v, str):
-            v_clean = v.strip().lower().replace("_", "-")
-            for c in DownloadMode:
-                if c.value.lower() == v_clean or c.name.lower() == v.strip().lower():
-                    return c
-        return v
-
-    @field_validator("quality_post", mode="before")
-    @classmethod
-    def _coerce_quality_post(cls, v):
-        if isinstance(v, str):
-            v_clean = v.strip().lower()
-            for c in UploadedVideoQuality:
-                if c.value.lower() == v_clean or c.name.lower() == v.strip().lower():
-                    return c
-        return v
-
-    @field_validator("synced_lyrics_format", mode="before")
-    @classmethod
-    def _coerce_synced_lyrics(cls, v):
-        if isinstance(v, str):
-            v_clean = v.strip().lower()
-            for c in SyncedLyricsFormat:
-                if c.value.lower() == v_clean or c.name.lower() == v.strip().lower():
-                    return c
-        return v
-
-    @field_validator("cover_format", mode="before")
-    @classmethod
-    def _coerce_cover_format(cls, v):
-        if isinstance(v, str):
-            v_clean = v.strip().lower()
-            for c in CoverFormat:
-                if c.value.lower() == v_clean or c.name.lower() == v.strip().lower():
-                    return c
-        return v
-
-    @field_validator("cookies_path")
-    @classmethod
-    def _validate_cookies(cls, v: str) -> str:
-        if not v or not v.strip():
-            raise ValueError("cookies_path must not be empty")
-        v = v.strip()
-        p = Path(v)
-        if p.exists() and p.is_file():
-            return str(p.resolve())
-        candidate = DATA_DIR / v
-        if candidate.exists() and candidate.is_file():
-            return str(candidate.resolve())
-        raise ValueError(f"Cookies file not found: {v}")
-
-    @field_validator("wvd_path", "exclude_tags")
-    @classmethod
-    def _empty_str_to_none(cls, v: str | None) -> str | None:
-        if v is None or not v.strip():
-            return None
-        return v.strip()
-
-    @field_validator("truncate")
-    @classmethod
-    def _validate_truncate(cls, v: int | None) -> int | None:
-        if v is not None and v <= 0:
-            return None
-        return v
-
-    @field_validator("log_level")
-    @classmethod
-    def _validate_log_level(cls, v: str) -> str:
-        allowed = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
-        if v.upper() not in allowed:
-            raise ValueError(f"Invalid log level: {v}, options: {', '.join(sorted(allowed))}")
-        return v.upper()
-
-    @field_validator("audio_format")
-    @classmethod
-    def _validate_audio_fmt(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        v = v.strip().lower()
-        if not v:
-            return None
-        if v not in _AUDIO_PRESETS:
-            raise ValueError(f"Unsupported audio format: {v}")
-        return v
-
-    @field_validator("video_format")
-    @classmethod
-    def _validate_video_fmt(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        v = v.strip().lower()
-        if not v:
-            return None
-        if v not in _VIDEO_PRESETS:
-            raise ValueError(f"Unsupported video format: {v}")
-        return v
-
-    @field_validator(
-        "template_folder_album",
-        "template_folder_compilation",
-        "template_file_single_disc",
-        "template_file_multi_disc",
-        "template_folder_no_album",
-        "template_file_no_album",
-        "template_file_playlist",
-        "template_date",
-    )
-    @classmethod
-    def _validate_templates(cls, v: str, info: ValidationInfo) -> str:
-        if not v or not v.strip():
-            defaults = {
-                "template_folder_album": "{album_artist}/{album}",
-                "template_folder_compilation": "Compilations/{album}",
-                "template_file_single_disc": "{track:02d} {title}",
-                "template_file_multi_disc": "{disc}-{track:02d} {title}",
-                "template_folder_no_album": "{artist}/Unknown Album",
-                "template_file_no_album": "{title}",
-                "template_file_playlist": "Playlists/{playlist_artist}/{playlist_title}",
-                "template_date": "%Y-%m-%dT%H:%M:%SZ",
-            }
-            return defaults.get(info.field_name, v)
-        return v
+DownloadRequest = DownloadOptions
 
 
 class HealthResponse(BaseModel):
@@ -369,7 +234,16 @@ _KNOWN_EXTENSIONS: dict[str, str | None] = {
     "N_m3u8DL-RE": ".exe" if sys.platform == "win32" else None,
     "MP4Box": ".exe" if sys.platform == "win32" else None,
     "ffmpeg": ".exe" if sys.platform == "win32" else None,
+    "ffprobe": ".exe" if sys.platform == "win32" else None,
 }
+
+# Only well-known binary names may be launched for --version probing.
+# Accepting an arbitrary user-supplied path here would allow executing any
+# program on the host through GET /api/dependencies.
+_ALLOWED_EXECUTABLE_NAMES = frozenset(
+    {"ffmpeg", "ffmpeg.exe", "ffprobe", "ffprobe.exe", "mp4box", "mp4box.exe",
+     "n_m3u8dl-re", "n_m3u8dl-re.exe"}
+)
 
 
 def _find_executable(name: str, custom_path: str | None = None) -> DependencyCheckItem:
@@ -378,10 +252,15 @@ def _find_executable(name: str, custom_path: str | None = None) -> DependencyChe
 
     if custom_path:
         custom_p = Path(custom_path).expanduser()
-        if custom_p.exists() and custom_p.is_file():
-            found_path = str(custom_p.resolve())
+        if custom_p.name.lower() in _ALLOWED_EXECUTABLE_NAMES:
+            if custom_p.exists() and custom_p.is_file():
+                found_path = str(custom_p.resolve())
+            else:
+                which_result = shutil.which(custom_path)
+                if which_result and Path(which_result).name.lower() in _ALLOWED_EXECUTABLE_NAMES:
+                    found_path = which_result
         else:
-            found_path = shutil.which(custom_path)
+            logger.debug("Ignoring disallowed custom executable path for %s: %s", name, custom_path)
 
     # 1) shutil.which — respects PATH (including BIN_DIR added above)
     if not found_path:
@@ -404,6 +283,9 @@ def _find_executable(name: str, custom_path: str | None = None) -> DependencyChe
 
     if found_path and Path(found_path).exists():
         resolved = Path(found_path).resolve()
+        if resolved.name.lower() not in _ALLOWED_EXECUTABLE_NAMES:
+            logger.debug("Refusing to execute non-whitelisted binary: %s", resolved)
+            return DependencyCheckItem(name=name, found=False)
         version_line = None
         try:
             kwargs = {}
@@ -543,9 +425,15 @@ async def check_update(force: bool = False):
 
 
 @app.get("/api/dependencies", response_model=DependencyCheckResponse, tags=["system"])
-async def check_dependencies(ffmpeg_path: str = "", nm3u8dlre_path: str = "", mp4box_path: str = ""):
+async def check_dependencies(
+    ffmpeg_path: str = "",
+    nm3u8dlre_path: str = "",
+    mp4box_path: str = "",
+    ffprobe_path: str = "",
+):
     deps = [
         _find_executable("ffmpeg", ffmpeg_path or None),
+        _find_executable("ffprobe", ffprobe_path or None),
         _find_executable("MP4Box", mp4box_path or None),
         _find_executable("N_m3u8DL-RE", nm3u8dlre_path or None),
     ]
@@ -557,7 +445,7 @@ async def dep_download_progress():
     """Get the progress of auto-downloading missing dependencies."""
     from amdl.dependency_manager import get_progress as _get_progress
     progress = _get_progress()
-    for name in ("ffmpeg", "MP4Box", "N_m3u8DL-RE"):
+    for name in ("ffmpeg", "ffprobe", "MP4Box", "N_m3u8DL-RE"):
         dep_item = _find_executable(name)
         if dep_item.found:
             progress[name] = {"status": "ok", "progress": 100, "error": ""}
@@ -592,11 +480,11 @@ async def submit_task(request: DownloadRequest):
 
 
 @app.get("/api/tasks", response_model=TaskListResponse, tags=["tasks"])
-async def list_tasks():
+async def list_tasks(include_logs: bool = False):
     tm = get_task_manager()
     tasks = tm.list_tasks()
     return TaskListResponse(
-        tasks=[TaskInfoResponse(**t.to_dict()) for t in tasks],
+        tasks=[TaskInfoResponse(**t.to_dict(include_logs=include_logs)) for t in tasks],
         total=len(tasks),
     )
 
@@ -638,6 +526,9 @@ async def clear_finished_tasks():
 
 @app.websocket("/api/ws/{task_id}")
 async def task_progress_ws(websocket: WebSocket, task_id: str):
+    if not _check_api_access(websocket):
+        await websocket.close(code=1008, reason="Unauthorized")
+        return
     tm = get_task_manager()
     await websocket.accept()
 
@@ -825,6 +716,12 @@ def run_server(
         level=getattr(logging, log_level.upper(), logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    if not _is_loopback_client(host) and not _API_TOKEN:
+        logger.warning(
+            "Binding to %s without AMDL_API_TOKEN: remote /api/* requests will be denied "
+            "(403) until AMDL_API_TOKEN is configured",
+            host,
+        )
     uvicorn.run(app, host=host, port=int(port), log_level=log_level)
 
 

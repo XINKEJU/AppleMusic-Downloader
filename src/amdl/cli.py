@@ -102,9 +102,11 @@ def main() -> None:
 
 
 def _passthrough_to_gamdl(args: list[str]) -> None:
-    """Forward arguments to gamdl CLI."""
+    """Forward arguments to gamdl CLI with AMDL's shared enhancements installed."""
     from gamdl.cli import cli as gamdl_cli
+    from amdl.core_downloader import install_cli_enhancements
 
+    install_cli_enhancements()
     original_downloader = gamdl_cli.AppleMusicDownloader
     original_argv = sys.argv
 

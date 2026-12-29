@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from "react";
+import { apiUrl } from "./service";
 
 // ── 翻译键 ──────────────────────────────────────────────────
 
@@ -281,7 +282,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   // 启动时从后端恢复 locale（覆盖 localStorage）
   useEffect(() => {
     if (typeof window === "undefined") return;
-    fetch("/api/settings")
+    fetch(apiUrl("/api/settings"))
       .then((r) => r.json())
       .then((data) => {
         if (data?.language && data.language !== locale) {
@@ -296,7 +297,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     setLocale(l);
     localStorage.setItem("amdl_locale", l);
     // 同步到后端
-    fetch("/api/settings", {
+    fetch(apiUrl("/api/settings"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ language: l === "zh" ? "zh-CN" : "en-US" }),

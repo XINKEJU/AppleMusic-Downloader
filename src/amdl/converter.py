@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -74,14 +75,23 @@ def resolve_ffmpeg_executable(
     return None
 
 
-def _run_subprocess(cmd: list[str]) -> tuple[int, str, str]:
+def _run_subprocess(
+    cmd: list[str],
+    cancel_event: threading.Event | None = None,
+    spawn_func: Callable | None = None,
+) -> tuple[int, str, str]:
+    if cancel_event is not None and cancel_event.is_set():
+        return 1, "", "Conversion cancelled"
     try:
-        result = subprocess.run(
+        runner = spawn_func or subprocess.run
+        result = runner(
             cmd,
             capture_output=True,
             text=True,
             startupinfo=_get_startupinfo(),
         )
+        if cancel_event is not None and cancel_event.is_set():
+            return 1, "", "Conversion cancelled"
         return result.returncode, result.stdout, result.stderr
     except Exception as error:
         return 1, "", str(error)
@@ -111,6 +121,8 @@ def convert_audio_file(
     target_format: str,
     ffmpeg_exe: str | None,
     log: LogFunc,
+    cancel_event: threading.Event | None = None,
+    spawn_func: Callable | None = None,
 ) -> bool:
     """Convert an audio file to the target format."""
     if not os.path.exists(source_path):
@@ -133,7 +145,7 @@ def convert_audio_file(
     )
 
     log(f"    Converting: {os.path.basename(source_path)} → {target_format}")
-    code, stdout, stderr = _run_subprocess(cmd)
+    code, stdout, stderr = _run_subprocess(cmd, cancel_event, spawn_func)
     if code == 0:
         if stdout and stdout.strip():
             log(f"    FFmpeg: {stdout.strip()}")
@@ -148,6 +160,8 @@ def convert_video_file(
     target_format: str,
     ffmpeg_exe: str | None,
     log: LogFunc,
+    cancel_event: threading.Event | None = None,
+    spawn_func: Callable | None = None,
 ) -> bool:
     """Convert a video file to the target format."""
     if not os.path.exists(source_path):
@@ -162,7 +176,7 @@ def convert_video_file(
     cmd = [ffmpeg_exe, "-y", "-i", source_path] + codec_args + [target_path]
 
     log(f"    Converting: {os.path.basename(source_path)} → {target_format}")
-    code, stdout, stderr = _run_subprocess(cmd)
+    code, stdout, stderr = _run_subprocess(cmd, cancel_event, spawn_func)
     if code == 0:
         if stdout and stdout.strip():
             log(f"    FFmpeg: {stdout.strip()}")
@@ -276,29 +290,50 @@ def convert_file_list(
     video_format: str | None,
     ffmpeg_exe: str,
     log: LogFunc,
-) -> list[str]:
-    """Convert files from current download task."""
+    *,
+    cancel_event: threading.Event | None = None,
+    spawn_func: Callable | None = None,
+) -> tuple[list[str], list[str]]:
+    """Convert files from current download task.
+
+    Returns ``(converted, failed)``. Successful conversions replace the source
+    file; failures keep the original file so no audio is lost.
+    """
     if not ffmpeg_exe or not files:
-        return []
+        return [], []
 
     converted: list[str] = []
+    failed: list[str] = []
     audio_exts = (".m4a",)
     video_exts = (".mp4", ".mov", ".m4v")
 
     for path in files:
+        if cancel_event is not None and cancel_event.is_set():
+            failed.append(str(path))
+            continue
         if not path.exists():
             continue
         ext = path.suffix.lower()
+        target_format = None
         if audio_format and ext in audio_exts:
-            log(f"    Converting {path.name} → {audio_format}")
-            target = str(path.with_suffix(f".{audio_format}"))
-            if convert_audio_file(str(path), target, audio_format, ffmpeg_exe, log):
-                converted.append(target)
+            target_format = audio_format
         elif video_format and ext in video_exts:
-            log(f"    Converting {path.name} → {video_format}")
-            target = str(path.with_suffix(f".{video_format}"))
-            if convert_video_file(str(path), target, video_format, ffmpeg_exe, log):
-                converted.append(target)
+            target_format = video_format
+        if not target_format:
+            continue
 
-    log(f"Conversion complete: {len(converted)} file(s)")
-    return converted
+        log(f"    Converting {path.name} → {target_format}")
+        target = str(path.with_suffix(f".{target_format}"))
+        converter = convert_audio_file if target_format in _AUDIO_PRESETS else convert_video_file
+        ok = converter(str(path), target, target_format, ffmpeg_exe, log, cancel_event, spawn_func)
+        if ok and os.path.exists(target):
+            converted.append(target)
+            try:
+                os.remove(path)
+            except Exception as error:
+                log(f"    Converted but failed to remove original {path.name}: {error}")
+        else:
+            failed.append(str(path))
+
+    log(f"Conversion complete: {len(converted)} converted, {len(failed)} failed")
+    return converted, failed

@@ -9,8 +9,10 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import AsyncIterator, Awaitable
 from pathlib import Path
@@ -72,6 +74,59 @@ class PlaylistParseProgress(TypedDict):
 
 
 ParseProgressCallback = Callable[[PlaylistParseProgress | None], Awaitable[None]]
+
+
+# ── Cancellation & subprocess registry ──────────────────
+# asyncio task cancellation cannot kill a blocking thread / child process.
+# Track every spawned child process so a cancelled task can terminate it.
+_PROCESS_LOCK = threading.Lock()
+_ACTIVE_PROCESSES: set[subprocess.Popen] = set()
+
+
+class DownloadCancelled(Exception):
+    """Raised inside blocking download threads when cancellation is requested."""
+
+
+def _run_tracked_subprocess(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """subprocess.run equivalent that registers the child for cancellation."""
+    capture_output = kwargs.pop("capture_output", False)
+    if capture_output:
+        kwargs.setdefault("stdout", subprocess.PIPE)
+        kwargs.setdefault("stderr", subprocess.PIPE)
+    if sys.platform != "win32":
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
+    with _PROCESS_LOCK:
+        _ACTIVE_PROCESSES.add(proc)
+    try:
+        stdout, stderr = proc.communicate()
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    finally:
+        with _PROCESS_LOCK:
+            _ACTIVE_PROCESSES.discard(proc)
+
+
+def terminate_active_processes() -> int:
+    """Terminate all currently tracked download/conversion child processes."""
+    with _PROCESS_LOCK:
+        procs = list(_ACTIVE_PROCESSES)
+    for proc in procs:
+        try:
+            if sys.platform != "win32":
+                pgid = os.getpgid(proc.pid)
+                # Never signal our own process group.
+                if pgid != os.getpgrp():
+                    os.killpg(pgid, signal.SIGTERM)
+                else:
+                    proc.terminate()
+            else:
+                proc.terminate()
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    return len(procs)
 
 
 async def iter_playlist_items(
@@ -222,8 +277,25 @@ class _YtdlpLogger:
             self._log.error("yt-dlp: %s", text)
 
 
-def _ytdlp_options(log: logging.Logger) -> dict:
+def _ytdlp_options(
+    log: logging.Logger,
+    cancel_event: threading.Event | None = None,
+    item_progress_callback: Callable[[dict], None] | None = None,
+) -> dict:
     """Return strict yt-dlp options for Apple Music HLS downloads."""
+    hooks: list[Callable[[dict], None]] = []
+    if cancel_event is not None or item_progress_callback is not None:
+        def _progress_hook(info: dict) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise DownloadCancelled("Download cancelled")
+            if item_progress_callback is not None and info.get("status") == "downloading":
+                total = info.get("total_bytes") or info.get("total_bytes_estimate") or 0
+                downloaded = info.get("downloaded_bytes") or 0
+                pct = round(downloaded / total * 100, 1) if total > 0 else None
+                item_progress_callback({"downloaded_bytes": downloaded, "total_bytes": total, "percent": pct})
+
+        hooks.append(_progress_hook)
+
     return {
         "quiet": True,
         "no_warnings": True,
@@ -242,6 +314,7 @@ def _ytdlp_options(log: logging.Logger) -> dict:
         "skip_unavailable_fragments": False,
         "continuedl": False,
         "logger": _YtdlpLogger(log),
+        **({"progress_hooks": hooks} if hooks else {}),
     }
 
 
@@ -476,6 +549,22 @@ def _resolve_bin(name: str) -> str:
     return name
 
 
+def _resolve_ffmpeg(ffmpeg_path: str) -> str:
+    """Resolve ffmpeg, honouring an explicit user-configured path first."""
+    if ffmpeg_path and ffmpeg_path != "ffmpeg":
+        p = Path(ffmpeg_path).expanduser()
+        if p.is_absolute():
+            if p.is_file():
+                return str(p)
+        else:
+            which_result = shutil.which(str(p))
+            if which_result:
+                return which_result
+            if p.exists() and p.is_file():
+                return str(p.resolve())
+    return _resolve_bin("ffmpeg")
+
+
 def _format_ttml(raw_ttml: str) -> str:
     """Format TTML XML cleanly while strictly preserving spaces between words and keeping <p> on one line.
 
@@ -553,6 +642,86 @@ def _format_ttml(raw_ttml: str) -> str:
     return '<?xml version="1.0" encoding="utf-8"?>\n' + result
 
 
+# ── shared download_stream override ─────────────────────
+def _install_download_stream(
+    base_dl,
+    log: logging.Logger,
+    *,
+    ffmpeg_path: str,
+    nm3u8dlre_path: str,
+    download_mode,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, Callable[[dict], None] | None]:
+    """Install a thread-based download_stream on a gamdl base downloader.
+
+    Shared by the API/GUI pipeline and the CLI pipeline so both avoid
+    asyncio subprocess issues on Windows and `sys.executable -m yt_dlp`
+    relaunching AMDL itself inside PyInstaller bundles.
+    """
+    ff_path = _resolve_ffmpeg(ffmpeg_path)
+    nm_path = _resolve_bin(Path(nm3u8dlre_path).name) if "/" not in str(nm3u8dlre_path) else nm3u8dlre_path
+    use_nm3u8 = download_mode == DownloadMode.NM3U8DLRE
+    progress_holder: dict[str, Callable[[dict], None] | None] = {"callback": None}
+
+    def _ytdlp_download_sync(stream_url: str, dl_path: str) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled("Download cancelled")
+        p = Path(dl_path)
+        if p.exists():
+            p.unlink()
+        from yt_dlp import YoutubeDL
+        from yt_dlp.downloader.hls import HlsFD
+        from yt_dlp.downloader.http import HttpFD
+
+        with YoutubeDL(_ytdlp_options(log, cancel_event, progress_holder["callback"])) as ydl:
+            if stream_url.split("?")[0].endswith(".m3u8"):
+                success, _ = HlsFD(ydl, ydl.params).download(
+                    dl_path, {"url": stream_url, "ext": "mp4", "protocol": "m3u8"}
+                )
+                if not success:
+                    raise RuntimeError("yt-dlp HLS download failed")
+            else:
+                success, _ = HttpFD(ydl, ydl.params).download(dl_path, {"url": stream_url})
+                if not success:
+                    raise RuntimeError("yt-dlp HTTP download failed")
+
+    def _nm3u8_download_sync(stream_url: str, dl_path: str) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled("Download cancelled")
+        p = Path(dl_path)
+        creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0  # type: ignore[attr-defined]
+        result = _run_tracked_subprocess(
+            [
+                base_dl.full_nm3u8dlre_path or nm_path,
+                stream_url,
+                "--binary-merge", "--no-log", "--log-level", "off",
+                "--ffmpeg-binary-path", base_dl.full_ffmpeg_path or ff_path,
+                "--save-name", p.stem,
+                "--save-dir", str(p.parent),
+                "--tmp-dir", str(p.parent),
+            ],
+            capture_output=True, text=True, creationflags=creationflags,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelled("Download cancelled")
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"N_m3u8DL-RE failed ({result.returncode}): {(result.stderr or result.stdout or '')[:200]}"
+            )
+
+    async def _download(stream_url: str, dl_path: str) -> None:
+        Path(dl_path).parent.mkdir(parents=True, exist_ok=True)
+        if use_nm3u8 and stream_url.split("?")[0].endswith(".m3u8"):
+            await asyncio.to_thread(_nm3u8_download_sync, stream_url, dl_path)
+        else:
+            await asyncio.to_thread(_ytdlp_download_sync, stream_url, dl_path)
+        if not Path(dl_path).exists():
+            raise RuntimeError(f"Download produced no file: {dl_path}")
+
+    base_dl.download_stream = _download  # type: ignore[assignment]
+    return progress_holder
+
+
 # ── sync entry point ────────────────────────────────────
 def download_urls(**kwargs) -> int:
     """Synchronous entry point for download_urls.
@@ -613,6 +782,9 @@ async def _download_urls_async(
     log_level: str = "INFO",
     progress_callback: Callable[[int, int], None] | None = None,
     parse_progress_callback: ParseProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+    item_progress_callback: Callable[[dict], None] | None = None,
+    max_concurrent_downloads: int = 1,
 ) -> int:
     log = _get_logger("amdl.core", log_level, log_callback)
     log.info("System: Python %s.%s.%s | Platform: %s | EventLoop: %s",
@@ -625,11 +797,11 @@ async def _download_urls_async(
             os.environ["PATH"] = f"{d}{os.pathsep}{os.environ.get('PATH', '')}"
 
     # ── absolute paths ──────────────────────────────────
-    temp_path = temp_path.resolve()
-    output_path = output_path.resolve()
-    cookies_path = cookies_path.resolve()
+    temp_path = Path(temp_path).resolve()
+    output_path = Path(output_path).resolve()
+    cookies_path = Path(cookies_path).resolve()
     if wvd_path:
-        wvd_path = wvd_path.resolve()
+        wvd_path = Path(wvd_path).resolve()
 
     # ── txt expansion ───────────────────────────────────
     if read_urls_as_txt:
@@ -912,7 +1084,7 @@ async def _download_urls_async(
     log.info("AppleMusicInterface ready")
 
     # ── gamdl downloader ────────────────────────────────
-    _ff_path = _resolve_bin("ffmpeg")
+    _ff_path = _resolve_ffmpeg(ffmpeg_path)
     _nm_path = _resolve_bin(Path(nm3u8dlre_path).name) if "/" not in str(nm3u8dlre_path) else nm3u8dlre_path
 
     base_dl = AppleMusicBaseDownloader(
@@ -933,66 +1105,13 @@ async def _download_urls_async(
     # ── override download: run everything in threads, never via asyncio
     # subprocess — Windows SelectorEventLoop (forced for httpx compat)
     # raises NotImplementedError on create_subprocess_exec.
-    _use_nm3u8 = download_mode == DownloadMode.NM3U8DLRE
-
-    def _ytdlp_download_sync(stream_url: str, dl_path: str) -> None:
-        # Mirrors gamdl's _download_ytdlp_process, but in-process:
-        # avoids multiprocessing (broken under PyInstaller without
-        # freeze_support) and `sys.executable -m yt_dlp` (frozen exe
-        # would relaunch AMDL itself).
-        #
-        # Delete any stale/empty file first — yt-dlp's HlsFD will
-        # report "has already been downloaded" and return 0 bytes if
-        # it finds an existing file at dl_path (even a 0-byte one).
-        _p = Path(dl_path)
-        if _p.exists():
-            _p.unlink()
-        from yt_dlp import YoutubeDL
-        from yt_dlp.downloader.hls import HlsFD
-        from yt_dlp.downloader.http import HttpFD
-
-        with YoutubeDL(_ytdlp_options(log)) as ydl:
-            if stream_url.split("?")[0].endswith(".m3u8"):
-                success, _ = HlsFD(ydl, ydl.params).download(
-                    dl_path, {"url": stream_url, "ext": "mp4", "protocol": "m3u8"}
-                )
-                if not success:
-                    raise RuntimeError("yt-dlp HLS download failed")
-            else:
-                success, _ = HttpFD(ydl, ydl.params).download(dl_path, {"url": stream_url})
-                if not success:
-                    raise RuntimeError("yt-dlp HTTP download failed")
-
-    def _nm3u8_download_sync(stream_url: str, dl_path: str) -> None:
-        p = Path(dl_path)
-        creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0  # type: ignore[attr-defined]
-        result = subprocess.run(
-            [
-                base_dl.full_nm3u8dlre_path or _nm_path,
-                stream_url,
-                "--binary-merge", "--no-log", "--log-level", "off",
-                "--ffmpeg-binary-path", base_dl.full_ffmpeg_path or _ff_path,
-                "--save-name", p.stem,
-                "--save-dir", str(p.parent),
-                "--tmp-dir", str(p.parent),
-            ],
-            capture_output=True, text=True, creationflags=creationflags,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"N_m3u8DL-RE failed ({result.returncode}): {(result.stderr or result.stdout or '')[:200]}"
-            )
-
-    async def _download(stream_url: str, dl_path: str) -> None:
-        Path(dl_path).parent.mkdir(parents=True, exist_ok=True)
-        if _use_nm3u8 and stream_url.split("?")[0].endswith(".m3u8"):
-            await asyncio.to_thread(_nm3u8_download_sync, stream_url, dl_path)
-        else:
-            await asyncio.to_thread(_ytdlp_download_sync, stream_url, dl_path)
-        if not Path(dl_path).exists():
-            raise RuntimeError(f"Download produced no file: {dl_path}")
-
-    base_dl.download_stream = _download  # type: ignore[assignment]
+    _item_progress_holder = _install_download_stream(
+        base_dl, log,
+        ffmpeg_path=ffmpeg_path,
+        nm3u8dlre_path=nm3u8dlre_path,
+        download_mode=download_mode,
+        cancel_event=cancel_event,
+    )
 
     log.info("Creating AppleMusicDownloader...")
     dl = AppleMusicDownloader(
@@ -1041,23 +1160,42 @@ async def _download_urls_async(
     done_files: list[str] = []
 
     seen_media_ids: set[str] = set()
-    for item in items:
+    errors_lock = asyncio.Lock()
+
+    async def _report_completed() -> None:
+        async with errors_lock:
+            nonlocal completed
+            completed += 1
+            snapshot = completed
+        if progress_callback:
+            r = progress_callback(snapshot, total)
+            if asyncio.iscoroutine(r):
+                await r
+
+    def _check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError("Download cancelled")
+
+    async def _download_one(item) -> None:
+        nonlocal errors
+        _check_cancel()
         if item.media.error:
             # Deduplicate error items (gamdl can yield them multiple times)
             media_id = getattr(item.media, "media_id", None) or getattr(item, "uuid_", None)
             if media_id:
                 if media_id in seen_media_ids:
-                    continue
+                    return
                 seen_media_ids.add(media_id)
 
-            errors += 1
+            async with errors_lock:
+                errors += 1
             m = item.media.media_metadata
             n = m.get("attributes", {}).get("name", "?") if isinstance(m, dict) else "?"
             log.error('Skip "%s": %s', n, item.media.error)
-            continue
+            return
 
         if item.media.partial or not item.final_path:
-            continue
+            return
 
         title = item.media.media_metadata.get("attributes", {}).get("name", "?") if isinstance(item.media.media_metadata, dict) else "?"
         replace_invalid_existing = False
@@ -1067,98 +1205,298 @@ async def _download_urls_async(
                 _validate_media_duration(item.final_path, expected, _ffprobe_path, log)
             except RuntimeError as e:
                 if Path(item.final_path).exists():
-                    errors += 1
+                    async with errors_lock:
+                        errors += 1
                     log.error('Existing "%s" cannot be verified; not treating it as successful: %s', title, e)
-                    continue
+                    return
                 log.warning('Existing "%s" failed duration validation (%s); downloading again', title, e)
                 replace_invalid_existing = True
             else:
                 log.info('Existing "%s" passed duration validation', title)
 
+        _check_cancel()
         log.info('Downloading "%s"', title)
         max_retries = 3
-        try:
-            if replace_invalid_existing:
-                Path(item.final_path).unlink(missing_ok=True)
-            await dl.download(item)
-            completed += 1
-            done_files.append(str(item.final_path))
-            if progress_callback:
-                r = progress_callback(completed, total)
-                if asyncio.iscoroutine(r):
-                    await r
-            continue
-        except GamdlDownloaderSyncedLyricsOnlyError:
-            completed += 1
-            if item.synced_lyrics_path:
-                done_files.append(str(item.synced_lyrics_path))
-            log.info('Synced lyrics saved for "%s"', title)
-            if progress_callback:
-                r = progress_callback(completed, total)
-                if asyncio.iscoroutine(r):
-                    await r
-            continue
-        except GamdlDownloaderMediaFileExistsError:
-            completed += 1
-            log.info('Skipped "%s": exists', title)
-            if progress_callback:
-                r = progress_callback(completed, total)
-                if asyncio.iscoroutine(r):
-                    await r
-            continue
-        except Exception as first_error:
-            log.warning('First attempt failed for "%s": %s', title, first_error)
-            await asyncio.sleep(1.5)
+        current_item_cb = (
+            (lambda info, _t=title: item_progress_callback({"title": _t, **info}))
+            if item_progress_callback else None
+        )
 
-        for attempt in range(2, max_retries + 1):
+        for attempt in range(1, max_retries + 1):
+            _check_cancel()
             try:
-                await dl.download(item)
-                completed += 1
-                done_files.append(str(item.final_path))
-                if progress_callback:
-                    r = progress_callback(completed, total)
-                    if asyncio.iscoroutine(r):
-                        await r
-                break
+                if attempt == 1 and replace_invalid_existing:
+                    Path(item.final_path).unlink(missing_ok=True)
+                _item_progress_holder["callback"] = current_item_cb
+                try:
+                    await dl.download(item)
+                finally:
+                    _item_progress_holder["callback"] = None
+                async with errors_lock:
+                    done_files.append(str(item.final_path))
+                await _report_completed()
+                return
+            except (asyncio.CancelledError, DownloadCancelled):
+                if cancel_event is not None:
+                    cancel_event.set()
+                terminate_active_processes()
+                raise
             except GamdlDownloaderSyncedLyricsOnlyError:
-                completed += 1
                 if item.synced_lyrics_path:
-                    done_files.append(str(item.synced_lyrics_path))
+                    async with errors_lock:
+                        done_files.append(str(item.synced_lyrics_path))
                 log.info('Synced lyrics saved for "%s"', title)
-                if progress_callback:
-                    r = progress_callback(completed, total)
-                    if asyncio.iscoroutine(r):
-                        await r
-                break
+                await _report_completed()
+                return
             except GamdlDownloaderMediaFileExistsError:
-                completed += 1
                 log.info('Skipped "%s": exists', title)
-                if progress_callback:
-                    r = progress_callback(completed, total)
-                    if asyncio.iscoroutine(r):
-                        await r
-                break
+                await _report_completed()
+                return
             except Exception as e:
                 if attempt < max_retries:
-                    log.warning('Retrying "%s" (attempt %d/%d) after error: %s', title, attempt, max_retries, e)
+                    log.warning('Attempt %d/%d failed for "%s": %s', attempt, max_retries, title, e)
                     await asyncio.sleep(1.5)
                     continue
-                errors += 1
+                async with errors_lock:
+                    errors += 1
                 log.error('Failed "%s": %s\n%s', title, e, traceback.format_exc())
+
+    concurrency = max(1, min(int(max_concurrent_downloads or 1), 16))
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def _bounded(item) -> None:
+        async with semaphore:
+            await _download_one(item)
+
+    try:
+        await asyncio.gather(*(_bounded(item) for item in items))
+    except (asyncio.CancelledError, DownloadCancelled):
+        if cancel_event is not None:
+            cancel_event.set()
+        terminate_active_processes()
+        raise
 
     # ── format conversion ───────────────────────────────
     if (audio_format or video_format) and done_files and not synced_lyrics_only:
+        _check_cancel()
         try:
-            from amdl.converter import convert_file_list, resolve_ffmpeg_executable
-            exe = resolve_ffmpeg_executable(ffmpeg_path)
+            from amdl.converter import convert_file_list
+            exe = _ff_path
             if exe:
                 media_files = [Path(p) for p in done_files if not p.endswith((".ttml", ".lrc"))]
                 if media_files:
                     log.info("Converting…")
-                    convert_file_list(media_files, audio_format, video_format, exe,
-                                      log_callback or (lambda m: None))
+                    converted, failed = convert_file_list(
+                        media_files, audio_format, video_format, exe,
+                        log_callback or (lambda m: None),
+                        cancel_event=cancel_event,
+                        spawn_func=_run_tracked_subprocess,
+                    )
+                    errors += len(failed)
+        except (asyncio.CancelledError, DownloadCancelled):
+            if cancel_event is not None:
+                cancel_event.set()
+            terminate_active_processes()
+            raise
         except Exception as e:
+            errors += 1
             log.error("Conversion failed: %s", e, exc_info=not no_exceptions)
 
     log.info("Done (%d error(s))", errors)
     return errors
+
+
+# ══════════════════════════════════════════════════════════
+# CLI enhancement installer — aligns `amdl <urls>` with the
+# API/GUI pipeline while preserving all gamdl CLI options.
+# ══════════════════════════════════════════════════════════
+def install_cli_enhancements() -> bool:
+    """Install the core_downloader enhancements onto gamdl's CLI classes.
+
+    Idempotent; returns True when the patches are active. Called by
+    ``amdl.cli._passthrough_to_gamdl`` before invoking gamdl's CLI.
+    """
+    import gamdl.api as gamdl_api
+    import gamdl.cli.cli as gamdl_cli
+    from gamdl.api import AppleMusicApi
+    from gamdl.downloader import AppleMusicBaseDownloader, AppleMusicDownloader
+    from gamdl.interface import AppleMusicBaseInterface, AppleMusicSongInterface
+
+    log = _get_logger("amdl.cli", "INFO", None)
+
+    # 1) Full playlist pagination on both catalog and library APIs
+    for method_name in ("create_from_netscape_cookies", "create_from_wrapper"):
+        orig = getattr(AppleMusicApi, method_name, None)
+        if orig is None or getattr(orig, "_amdl_enhanced", False):
+            continue
+
+        async def _wrapped_api(cls, *args, _orig=orig, **kwargs):
+            api = await _orig.__func__(cls, *args, **kwargs)
+            _install_playlist_pagination(api, log)
+            return api
+
+        _wrapped_api._amdl_enhanced = True  # type: ignore[attr-defined]
+        setattr(AppleMusicApi, method_name, classmethod(_wrapped_api))
+
+    # 2) Non-fatal cover fetching + graceful fallback
+    orig_get_cover = AppleMusicBaseInterface.get_cover
+    if not getattr(orig_get_cover, "_amdl_enhanced", False):
+        async def _safe_get_cover(self, metadata):
+            try:
+                cover = await orig_get_cover(self, metadata)
+                if cover and cover.file_extension:
+                    return cover
+                raise ValueError("get_cover returned an empty cover")
+            except Exception as e:
+                log.debug("cover fetch failed for %s: %s", (metadata or {}).get("id"), e)
+                return _fallback_cover(metadata, self)
+
+        _safe_get_cover._amdl_enhanced = True  # type: ignore[attr-defined]
+        AppleMusicBaseInterface.get_cover = _safe_get_cover  # type: ignore[method-assign]
+        _install_safe_cover_bytes(AppleMusicBaseInterface, log)
+
+    orig_create_iface = AppleMusicBaseInterface.create
+    if not getattr(orig_create_iface, "_amdl_enhanced", False):
+        async def _create_iface(cls, *args, _orig=orig_create_iface.__func__, **kwargs):
+            base_iface = await _orig(cls, *args, **kwargs)
+            _install_safe_cover_bytes(base_iface, log)
+            return base_iface
+
+        _create_iface._amdl_enhanced = True  # type: ignore[attr-defined]
+        AppleMusicBaseInterface.create = classmethod(_create_iface)  # type: ignore[method-assign]
+
+    # 3) TTML whitespace preservation + syllable/translated lyrics
+    orig_song_init = AppleMusicSongInterface.__init__
+    if not getattr(orig_song_init, "_amdl_enhanced", False):
+        def _patched_song_init(self, *args, **kwargs):
+            orig_song_init(self, *args, **kwargs)
+            _orig_internal = self._get_lyrics
+
+            def _safe_internal(lyrics_ttml: str):
+                lyrics = _orig_internal(lyrics_ttml)
+                if lyrics and lyrics.synced and self.synced_lyrics_format == SyncedLyricsFormat.TTML:
+                    lyrics.synced = _format_ttml(lyrics_ttml)
+                return lyrics
+
+            self._get_lyrics = _safe_internal
+
+            _orig_get_lyrics = self.get_lyrics
+            api = self.base.apple_music_api
+            language = getattr(api, "language", "en-US")
+
+            async def _enhanced_get_lyrics(song_metadata: dict):
+                song_id = song_metadata.get("id")
+                if not song_id or song_metadata.get("attributes", {}).get("playParams", {}).get("isLibrary"):
+                    return await _orig_get_lyrics(song_metadata)
+                if not song_metadata.get("attributes", {}).get("hasLyrics"):
+                    return None
+                if self.synced_lyrics_format == SyncedLyricsFormat.TTML:
+                    try:
+                        res = await api._amp_request(
+                            f"/v1/catalog/{api.storefront}/songs/{song_id}/syllable-lyrics",
+                            params={"l": language, "extend": "ttmlLocalizations"},
+                        )
+                        if res and res.get("data"):
+                            attrs = res["data"][0].get("attributes", {})
+                            raw_ttml = attrs.get("ttmlLocalizations") or attrs.get("ttml")
+                            if isinstance(raw_ttml, dict):
+                                lang_key = next(
+                                    (k for k in raw_ttml if k.lower() in language.lower() or language.lower() in k.lower()),
+                                    "zh-Hans" if "zh-Hans" in raw_ttml else None,
+                                )
+                                raw_ttml = raw_ttml.get(lang_key) or next(iter(raw_ttml.values()), None)
+                            if isinstance(raw_ttml, str) and raw_ttml:
+                                return self._get_lyrics(raw_ttml)
+                    except Exception as e:
+                        log.debug("Syllable-lyrics unavailable for %s: %s", song_id, e)
+                return await _orig_get_lyrics(song_metadata)
+
+            self.get_lyrics = _enhanced_get_lyrics
+
+        _patched_song_init._amdl_enhanced = True  # type: ignore[attr-defined]
+        AppleMusicSongInterface.__init__ = _patched_song_init  # type: ignore[method-assign]
+
+    # 4) Thread-based download_stream (Windows / PyInstaller safe)
+    orig_base_init = AppleMusicBaseDownloader.__init__
+    if not getattr(orig_base_init, "_amdl_enhanced", False):
+        def _patched_base_init(self, *args, **kwargs):
+            orig_base_init(self, *args, **kwargs)
+            _install_download_stream(
+                self, log,
+                ffmpeg_path=str(getattr(self, "ffmpeg_path", "ffmpeg") or "ffmpeg"),
+                nm3u8dlre_path=str(getattr(self, "nm3u8dlre_path", "N_m3u8DL-RE") or "N_m3u8DL-RE"),
+                download_mode=getattr(self, "download_mode", DownloadMode.YTDLP),
+            )
+
+        _patched_base_init._amdl_enhanced = True  # type: ignore[attr-defined]
+        AppleMusicBaseDownloader.__init__ = _patched_base_init  # type: ignore[method-assign]
+
+    # 5) Duration validation before finalizing + 3-attempt retry
+    orig_final = AppleMusicDownloader._final_processing
+    if not getattr(orig_final, "_amdl_enhanced", False):
+        async def _patched_final(self, item):
+            staged = Path(item.staged_path) if getattr(item, "staged_path", None) else None
+            if staged and staged.exists() and item.final_path:
+                expected = _expected_duration_seconds(item.media.media_metadata)
+                base_dl = getattr(getattr(self, "song", None), "base", None)
+                ffprobe = _resolve_ffprobe(str(getattr(base_dl, "full_ffmpeg_path", None) or "ffmpeg"))
+                _validate_media_duration(staged, expected, ffprobe, log)
+            await orig_final(self, item)
+
+        _patched_final._amdl_enhanced = True  # type: ignore[attr-defined]
+        AppleMusicDownloader._final_processing = _patched_final  # type: ignore[method-assign]
+
+    orig_download_item = AppleMusicDownloader.download
+    if not getattr(orig_download_item, "_amdl_enhanced", False):
+        async def _patched_download(self, item):
+            title = (item.media.media_metadata or {}).get("attributes", {}).get("name", "?")
+            for attempt in range(1, 4):
+                try:
+                    return await orig_download_item(self, item)
+                except (GamdlDownloaderSyncedLyricsOnlyError, GamdlDownloaderMediaFileExistsError):
+                    raise
+                except Exception as e:
+                    if attempt == 3:
+                        raise
+                    log.warning('Attempt %d/3 failed for "%s": %s', attempt, title, e)
+                    await asyncio.sleep(1.5)
+
+        _patched_download._amdl_enhanced = True  # type: ignore[attr-defined]
+        AppleMusicDownloader.download = _patched_download  # type: ignore[method-assign]
+
+    return True
+
+
+# ══════════════════════════════════════════════════════════
+# Unified entry point — accepts DownloadOptions directly
+# ══════════════════════════════════════════════════════════
+import inspect as _inspect
+
+_DOWNLOAD_URLS_PARAMS = frozenset(_inspect.signature(_download_urls_async).parameters)
+
+
+async def run_download(
+    options,
+    *,
+    log_callback: LogCallback | None = None,
+    progress_callback: Callable[[int, int], None] | None = None,
+    parse_progress_callback: ParseProgressCallback | None = None,
+    item_progress_callback: Callable[[dict], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> int:
+    """Execute a download described by ``amdl.options.DownloadOptions``.
+
+    New fields added to DownloadOptions are forwarded automatically when
+    ``_download_urls_async`` declares a matching parameter.
+    """
+    data = options.model_dump() if hasattr(options, "model_dump") else dict(options)
+    kwargs = {k: v for k, v in data.items() if k in _DOWNLOAD_URLS_PARAMS}
+    kwargs.update({
+        "log_callback": log_callback,
+        "progress_callback": progress_callback,
+        "parse_progress_callback": parse_progress_callback,
+        "item_progress_callback": item_progress_callback,
+        "cancel_event": cancel_event,
+        "no_exceptions": False,
+    })
+    return await _download_urls_async(**kwargs)

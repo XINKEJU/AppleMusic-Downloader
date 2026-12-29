@@ -12,5 +12,5 @@ from gamdl.interface.enums import (  # noqa: F401
     UploadedVideoQuality,
 )
 
-# Legacy alias
+# Deprecated legacy alias — kept for backwards compatibility.
 PostQuality = UploadedVideoQuality

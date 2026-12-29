@@ -86,7 +86,7 @@ class PlaylistParseTests(unittest.IsolatedAsyncioTestCase):
         async def send_json(message):
             messages.append(message)
 
-        async def download(**kwargs):
+        async def download(_options=None, **kwargs):
             progress = {"completed": 1, "total": 3, "current_title": "Repeat"}
             report = kwargs.get("parse_progress_callback")
             self.assertIsNotNone(report, "Tasks must receive metadata progress from the downloader")
@@ -102,7 +102,7 @@ class PlaylistParseTests(unittest.IsolatedAsyncioTestCase):
 
         await manager.subscribe(task.id, SimpleNamespace(send_json=send_json))
         with (
-            patch.object(task_manager, "_download_urls_async", download),
+            patch.object(task_manager, "_run_download", download),
             patch.object(server, "get_task_manager", return_value=manager),
         ):
             await manager._execute_download(task.id)

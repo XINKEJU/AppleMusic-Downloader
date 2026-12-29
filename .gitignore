@@ -70,3 +70,6 @@ settings.json
 debug_admin.py
 test_launcher.py
 start.sh
+
+# ── WorkBuddy local workspace data ─────────────────────────
+.workbuddy/

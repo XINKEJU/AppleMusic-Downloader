@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { DEFAULT_FORM } from "../service";
+import { DEFAULT_FORM, apiUrl } from "../service";
 import { useI18n } from "../i18n";
 import type { FormState, DependencyCheckItem, DependencyCheckResponse } from "../service";
 
@@ -13,7 +13,7 @@ function loadSettings(): FormState {
 function saveSettings(form: FormState) {
   const { urls, ...rest } = form;
   void urls;
-  fetch("/api/settings", {
+  fetch(apiUrl("/api/settings"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(rest),
@@ -38,14 +38,14 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   // ── auto-check deps & poll download progress ──────────
   useEffect(() => {
     // Initial check
-    fetch("/api/dependencies")
+    fetch(apiUrl("/api/dependencies"))
       .then((r) => r.json())
       .then((data: DependencyCheckResponse) => setDeps(data.dependencies))
       .catch(() => {});
 
     // Poll download progress while deps are being downloaded
     const poll = () => {
-      fetch("/api/dependencies/download-progress")
+      fetch(apiUrl("/api/dependencies/download-progress"))
         .then((r) => r.json())
         .then((data: { dependencies: Record<string, DepDownloadStatus> }) => {
           setDownloadProgress(data.dependencies);
@@ -58,7 +58,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               clearInterval(pollingRef.current);
               pollingRef.current = null;
             }
-            fetch("/api/dependencies")
+            fetch(apiUrl("/api/dependencies"))
               .then((r) => r.json())
               .then((d: DependencyCheckResponse) => setDeps(d.dependencies))
               .catch(() => {});
@@ -74,13 +74,13 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   }, []);
 
   useEffect(() => {
-    if (loaded) {
-      saveSettings(form);
-    }
+    if (!loaded) return;
+    const timer = setTimeout(() => saveSettings(form), 300);
+    return () => clearTimeout(timer);
   }, [form, loaded]);
 
   useEffect(() => {
-    fetch("/api/settings")
+    fetch(apiUrl("/api/settings"))
       .then((r) => r.json())
       .then((data) => {
         if (data && Object.keys(data).length > 0) {
@@ -98,7 +98,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
       if (name === "ffmpeg" && path) params.set("ffmpeg_path", path);
       if (name === "MP4Box" && path) params.set("mp4box_path", path);
       if (name === "N_m3u8DL-RE" && path) params.set("nm3u8dlre_path", path);
-      const res = await fetch(`/api/dependencies?${params.toString()}`);
+      const res = await fetch(apiUrl(`/api/dependencies?${params.toString()}`));
       const data = (await res.json()) as DependencyCheckResponse;
       setDeps(data.dependencies);
     } catch {
