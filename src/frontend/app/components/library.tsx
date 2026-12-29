@@ -31,6 +31,7 @@ type Mode = "library" | "catalog";
 const PAGE_SIZE = 100;
 const VIEW_KEY = "amdl_library_view_v1";
 const LIB_CACHE_KEY = "amdl_library_cache_v1";
+const CATALOG_CACHE_KEY = "amdl_catalog_cache_v1";
 const SORT_KEYS: SortKey[] = ["default", "title", "artist", "album", "duration"];
 
 interface SavedView {
@@ -79,6 +80,42 @@ function writeLibraryCache(cache: LibraryCache) {
     localStorage.setItem(LIB_CACHE_KEY, JSON.stringify(cache));
   } catch {
     /* quota exceeded — in-memory list still works */
+  }
+}
+
+interface CatalogCache {
+  query: string;
+  songs: LibrarySong[];
+  /** Epoch ms of the fetch that produced `songs`. */
+  ts: number;
+}
+
+/** How long a catalog search result can be reused without re-querying. */
+const CATALOG_CACHE_TTL = 10 * 60 * 1000;
+
+/** Last catalog search, so switching tabs or reloading keeps the results. */
+function readCatalogCache(): CatalogCache | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(CATALOG_CACHE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as Partial<CatalogCache>;
+    if (typeof data.query !== "string" || !Array.isArray(data.songs)) return null;
+    return {
+      query: data.query,
+      songs: data.songs,
+      ts: typeof data.ts === "number" ? data.ts : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCatalogCache(cache: CatalogCache) {
+  try {
+    localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    /* quota exceeded — results stay in memory only */
   }
 }
 
@@ -165,21 +202,26 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   const [libLoading, setLibLoading] = useState(false);
   const [libError, setLibError] = useState<string | null>(null);
 
-  // ── catalog search ──
-  const [catalogSongs, setCatalogSongs] = useState<LibrarySong[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogNonce, setCatalogNonce] = useState(0);
-
   // ── persisted view state ──
   const savedRef = useRef<SavedView | null>(null);
   if (savedRef.current === null) savedRef.current = readView();
   const saved = savedRef.current;
+  const savedCatalogQuery = typeof saved.catalogQuery === "string" ? saved.catalogQuery : "";
+
+  // ── catalog search (hydrated from the last matching search when possible) ──
+  const initialCatalogRef = useRef<CatalogCache | null | undefined>(undefined);
+  if (initialCatalogRef.current === undefined) initialCatalogRef.current = readCatalogCache();
+  const initialCatalog = initialCatalogRef.current;
+  const [catalogSongs, setCatalogSongs] = useState<LibrarySong[]>(
+    initialCatalog && initialCatalog.query === savedCatalogQuery ? initialCatalog.songs : [],
+  );
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogNonce, setCatalogNonce] = useState(0);
+
   const [mode, setMode] = useState<Mode>(saved.mode === "catalog" ? "catalog" : "library");
   const [search, setSearch] = useState(typeof saved.search === "string" ? saved.search : "");
-  const [catalogQuery, setCatalogQuery] = useState(
-    typeof saved.catalogQuery === "string" ? saved.catalogQuery : "",
-  );
+  const [catalogQuery, setCatalogQuery] = useState(savedCatalogQuery);
   const [sortBy, setSortBy] = useState<SortKey>(isSortKey(saved.sortBy) ? saved.sortBy : "default");
   const [sortDir, setSortDir] = useState<SortDir>(saved.sortDir === "desc" ? "desc" : "asc");
   const [selected, setSelected] = useState<Set<string>>(
@@ -252,12 +294,20 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     return () => window.removeEventListener(ACCOUNT_CHANGED_EVENT, onChange);
   }, [refreshAccount]);
 
-  // Catalog search: debounced, cancels stale responses.
+  // Catalog search: debounced, cancels stale responses, reuses the last
+  // matching result set (tab switches / reloads show it instantly).
   useEffect(() => {
     if (mode !== "catalog") return;
     const term = catalogQuery.trim();
     if (!term) {
       setCatalogSongs([]);
+      setCatalogError(null);
+      setCatalogLoading(false);
+      return;
+    }
+    const cached = readCatalogCache();
+    if (cached && cached.query === term && Date.now() - cached.ts < CATALOG_CACHE_TTL) {
+      setCatalogSongs(cached.songs);
       setCatalogError(null);
       setCatalogLoading(false);
       return;
@@ -268,7 +318,9 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     const timer = setTimeout(() => {
       searchCatalog(term, 30)
         .then((data) => {
-          if (!cancelled) setCatalogSongs(data.songs);
+          if (cancelled) return;
+          setCatalogSongs(data.songs);
+          writeCatalogCache({ query: term, songs: data.songs, ts: Date.now() });
         })
         .catch((err) => {
           if (cancelled) return;

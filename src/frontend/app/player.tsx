@@ -110,6 +110,36 @@ function lrcToPlain(synced: string): string {
     .trim();
 }
 
+interface SyncedLine {
+  /** Start time in seconds. */
+  time: number;
+  text: string;
+}
+
+/** Parse `[mm:ss.xx]text` LRC lines into timed entries (order preserved). */
+function parseLrc(synced: string): SyncedLine[] {
+  const out: SyncedLine[] = [];
+  for (const raw of synced.split(/\r?\n/)) {
+    const match = raw.match(/^\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)$/);
+    if (!match) continue;
+    const text = match[4].trim();
+    if (!text) continue;
+    const fractionRaw = match[3] ?? "";
+    const fraction = fractionRaw ? Number(fractionRaw) / 10 ** fractionRaw.length : 0;
+    out.push({ time: Number(match[1]) * 60 + Number(match[2]) + fraction, text });
+  }
+  return out;
+}
+
+/** Song id usable for lyrics lookup; falls back to a numeric track id. */
+function lyricsIdFor(track: PlayerTrack | null): string | null {
+  if (!track) return null;
+  const catalogId = track.catalog_id?.trim();
+  if (catalogId) return catalogId;
+  const id = track.id?.trim() ?? "";
+  return /^\d{1,32}$/.test(id) ? id : null;
+}
+
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const toast = useToast();
@@ -120,6 +150,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const lastPersistRef = useRef<number>(0);
   const restoredRef = useRef(false);
   const lyricsCacheRef = useRef<Map<string, LyricsResponse>>(new Map());
+  const lyricsBodyRef = useRef<HTMLDivElement | null>(null);
+  const lyricLineRefs = useRef<Map<number, HTMLElement>>(new Map());
+  const userScrollAtRef = useRef(0);
 
   const [track, setTrack] = useState<PlayerTrack | null>(null);
   const [queue, setQueue] = useState<PlayerTrack[]>([]);
@@ -404,14 +437,18 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [persist]);
 
   // ── lyrics (lazy, cached per catalog id) ──
-  const lyricsCatalogId = track?.catalog_id ?? null;
+  const lyricsCatalogId = lyricsIdFor(track);
   useEffect(() => {
-    if (!lyricsOpen || !lyricsCatalogId) {
-      if (!lyricsCatalogId && lyricsOpen) {
-        setLyrics(null);
-        setLyricsError(null);
-        setLyricsLoading(false);
-      }
+    if (!lyricsOpen) return;
+    if (!lyricsCatalogId) {
+      // Nothing to look up (e.g. restored session for an unmatched song):
+      // close the panel instead of showing a misleading "no lyrics" state.
+      lyricsOpenRef.current = false;
+      setLyricsOpenState(false);
+      setLyrics(null);
+      setLyricsError(null);
+      setLyricsLoading(false);
+      persist();
       return;
     }
     const cached = lyricsCacheRef.current.get(lyricsCatalogId);
@@ -441,7 +478,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [lyricsOpen, lyricsCatalogId]);
+  }, [lyricsOpen, lyricsCatalogId, persist]);
+
+  const syncedLines = useMemo<SyncedLine[]>(
+    () => (lyrics?.synced ? parseLrc(lyrics.synced) : []),
+    [lyrics],
+  );
 
   const lyricsText = useMemo(() => {
     if (!lyrics) return "";
@@ -449,6 +491,31 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (lyrics.synced && lyrics.synced.trim()) return lrcToPlain(lyrics.synced);
     return "";
   }, [lyrics]);
+
+  const hasLyricsContent = syncedLines.length > 0 || !!lyricsText;
+
+  // Index of the line currently being sung (-1 before the first timestamp).
+  const activeLine = useMemo(() => {
+    if (syncedLines.length === 0) return -1;
+    let idx = -1;
+    for (let i = 0; i < syncedLines.length; i++) {
+      if (syncedLines[i].time <= currentTime + 0.15) idx = i;
+      else break;
+    }
+    return idx;
+  }, [syncedLines, currentTime]);
+
+  // Keep the active line centred in the drawer; pause auto-scroll briefly
+  // while the user is manually browsing the lyrics.
+  useEffect(() => {
+    if (!lyricsOpen || syncedLines.length === 0 || activeLine < 0) return;
+    const container = lyricsBodyRef.current;
+    const line = lyricLineRefs.current.get(activeLine);
+    if (!container || !line) return;
+    if (Date.now() - userScrollAtRef.current < 2500) return;
+    const target = line.offsetTop - container.clientHeight / 2 + line.clientHeight / 2;
+    container.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+  }, [activeLine, lyricsOpen, syncedLines, lyrics]);
 
   const value = useMemo<PlayerContextValue>(
     () => ({
@@ -580,7 +647,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               </svg>
             </button>
           </div>
-          <div className="lyrics-body thin-scroll">
+          <div
+            className="lyrics-body thin-scroll"
+            ref={lyricsBodyRef}
+            onWheel={() => {
+              userScrollAtRef.current = Date.now();
+            }}
+            onTouchMove={() => {
+              userScrollAtRef.current = Date.now();
+            }}
+          >
             <div className="mb-5 flex items-center gap-3">
               <div className="art-thumb" style={{ width: 54, height: 54, borderRadius: 10 }}>
                 {track.artwork_url ? (
@@ -616,12 +692,29 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
                 {t("lyrics.failed", { detail: lyricsError })}
               </div>
             )}
-            {!lyricsLoading && !lyricsError && !lyricsText && (
+            {!lyricsLoading && !lyricsError && !hasLyricsContent && (
               <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
                 {t("lyrics.empty")}
               </div>
             )}
-            {!lyricsLoading && !lyricsError && lyricsText && (
+            {!lyricsLoading && !lyricsError && syncedLines.length > 0 && (
+              <div>
+                {syncedLines.map((line, index) => (
+                  <p
+                    key={`${index}-${line.time}`}
+                    ref={(el) => {
+                      if (el) lyricLineRefs.current.set(index, el);
+                      else lyricLineRefs.current.delete(index);
+                    }}
+                    className={`lyrics-line is-sync${index === activeLine ? " is-active" : ""}`}
+                    data-time={line.time}
+                  >
+                    {line.text}
+                  </p>
+                ))}
+              </div>
+            )}
+            {!lyricsLoading && !lyricsError && syncedLines.length === 0 && lyricsText && (
               <div>
                 {lyricsText.split("\n").map((line, index) =>
                   line.trim() ? (

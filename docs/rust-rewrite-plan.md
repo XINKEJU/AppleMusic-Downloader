@@ -173,4 +173,17 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
   - 真网：`/api/catalog/search?term=周杰伦 晴天` 返回 5 首（`晴天 535824738`、`晴天 (Live) 1485220317`、`花海`、`稻香` 等，均 `has_lyrics=true`）；`/api/lyrics?id=535824738` 返回 `plain` 617 字 / `synced` 1029 字；`/api/lyrics?id=6843855162`（尘埃）`plain` 248 字。
   - 无头 Chrome（CDP，940×660）端到端：资料库 100 行 → 试听《尘埃》（`paused=false`）→ 歌词抽屉 21 行 → 切下载页仍播放且抽屉保留 → 回资料库 100 行、缓存 535 首 → 搜索「晴」+ 按曲名+降序（2 行，方向按钮 title「切换排序方向 · 降序」）→ 行内下载：页面停留资料库、列表 100 行不变、音频继续播放、toast 与 `/api/tasks` 各出现 1 条并最终 `completed` → 硬刷新：行 100、缓存 535、`sort=title`、dock 恢复《尘埃》于 0:15 暂停、歌词抽屉重开并加载 21 行 → 切「搜索曲库」搜「周杰伦 晴天」得 30 行结果。
   - 排查记录：此前"返回资料库后 `.song-row` 为 0"一是后台刷新隐藏列表的真实缺陷（已修），二是测试脚本连接了占用 9333 端口的旧无头 Chrome（旧构建）造成的假象，已让脚本退出时强制关闭浏览器。
-- **未闭环 / 后续**：歌词为静态逐行展示，未做逐句高亮滚动；曲库搜索结果不持久化（切回资料库再回来需重新输入）；`lyricsOpen` 恢复依赖曲目仍有 `catalog_id`。
+- **未闭环 / 后续**（已在第 10 节全部解决）：歌词为静态逐行展示，未做逐句高亮滚动；曲库搜索结果不持久化（切回资料库再回来需重新输入）；`lyricsOpen` 恢复依赖曲目仍有 `catalog_id`。
+
+## 10. 收尾：逐句高亮滚动、曲库结果持久化、无歌词 ID 的恢复兜底
+
+- **歌词逐句高亮 + 自动滚动**（`player.tsx`、`globals.css`）：
+  - `parseLrc` 解析服务端 `synced`（`[mm:ss.xx]text`）为 `{time, text}[]`；优先渲染带时间戳的逐行歌词，`plain`/去时间戳文本仅在无 `synced` 时作为静态回退。
+  - `activeLine` 由 `currentTime + 0.15s` 落到最后一句已开始的歌词；当前句 `.lyrics-line.is-sync.is-active`（加粗、提亮、轻微放大），其余句半透明弱化。抽屉滚动容器在活动句变化时将其平滑居中（`scrollTo`）；用户滚轮/触摸后 2.5 s 内暂停自动滚动，避免抢阅读。
+- **曲库搜索结果持久化**（`library.tsx`）：新增 `amdl_catalog_cache_v1` `{query, songs, ts}`，TTL 10 分钟。切换「我的资料库 / 搜索曲库」页签或整页刷新后按同一 `query` 直接命中缓存（不闪骨架屏、不再请求），过期后自动重新搜索并刷新缓存；原 `catalogSelected` 勾选仍由 `amdl_library_view_v1` 保存。
+- **无 `catalog_id` 的恢复兜底**（`player.tsx`）：`lyricsIdFor(track)` 先取 `catalog_id`，缺失时回退为纯数字 `track.id`（1–32 位，与后端校验一致）。恢复的 `lyricsOpen=true` 若对应曲目无任何可用 id，则在恢复后自动关闭歌词抽屉并把持久化值改回 `false`，歌词按钮随之禁用，不再出现误导性的“暂时没有歌词”。
+- **验证**（无头 Chrome CDP，940×660，真网）：
+  - 歌词：曲库搜「晴天 Live」播放 `535913714`（56 行 LRC）→ 将播放位置分别设为 0.5 / 8.0 / 13.5 / 25.2 s，高亮行依次为第 0 / 1 / 2 / 5 句（「今天來這邊…」「這個 其實…」「因為 Um…」「所以 等一下…」）；把歌词容器压到 96 px 复测，活动句从第 3 句推进到第 5 句时 `scrollTop` 由 131 变为 182，高亮行保持在可视区内。
+  - 曲库缓存：搜索「周杰伦 晴天」得 30 行并写入缓存（约 16.9 KB）；切到「我的资料库」再切回「搜索曲库」，129 ms 内直接显示 30 行、无骨架屏、无 `aria-busy`；整页刷新后仍为 30 行、查询词保留、首行「晴天」。截图核对高亮/弱化与恢复后的抽屉。
+  - 恢复兜底：删除 `catalog_id` 但保留数字 `id` 的曲目刷新后歌词抽屉仍打开并加载 56 行；改为 `id="i.UNMATCHED"` 且无 `catalog_id` 刷新后抽屉关闭、`amdl_player_v1.lyricsOpen=false`、歌词按钮禁用。
+  - `npm run build` 通过；Rust 无改动（沿用 176 passed / 10 ignored）；重新 `tauri build` 并覆盖安装 `/Applications`。

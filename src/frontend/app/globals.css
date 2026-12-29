@@ -799,6 +799,7 @@ input[type="range"].player-dock-range {
   to { transform: none; opacity: 1; }
 }
 .lyrics-body {
+  position: relative;
   flex: 1;
   overflow-y: auto;
   padding: 16px 22px 28px;
@@ -810,6 +811,19 @@ input[type="range"].player-dock-range {
   color: var(--text-body);
   white-space: pre-wrap;
   word-break: break-word;
+}
+/* Synced lyrics: dim inactive lines, spotlight the line being sung. */
+.lyrics-line.is-sync {
+  color: var(--text-muted);
+  opacity: 0.62;
+  transition: color 0.25s ease, opacity 0.25s ease, transform 0.25s ease;
+  transform-origin: left center;
+}
+.lyrics-line.is-sync.is-active {
+  color: var(--text-heading);
+  opacity: 1;
+  font-weight: 600;
+  transform: scale(1.04);
 }
 .lyrics-gap {
   height: 12px;
