@@ -3,7 +3,7 @@
 import { useI18n } from "../i18n";
 
 export default function HowToInstallDependencies({ onBack }: { onBack: () => void }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const deps = [
     {
@@ -139,6 +139,39 @@ export default function HowToInstallDependencies({ onBack }: { onBack: () => voi
 
         {/* ── Verify hint ── */}
         <div className="install-verify">{t("install.verify")}</div>
+
+        {/* ── Dolby Atmos / wrapper-v2 ── */}
+        <section className="install-dep" style={{ marginTop: 28 }}>
+          <h3 className="install-dep-name">
+            {locale === "zh" ? "Dolby Atmos 原版（wrapper-v2 0.0.2）" : "Dolby Atmos original (wrapper-v2 0.0.2)"}
+          </h3>
+          <p className="install-dep-desc">
+            {locale === "zh"
+              ? "Atmos 是 FairPlay 双密钥流，需要本机 Linux 容器提供解密服务。除自备安装包与 Apple ID 登录外，可一键完成配置。"
+              : "Atmos uses FairPlay dual-key streams and needs a local Linux container for decryption. Everything except your own APK and Apple ID sign-in can be set up in one script."}
+          </p>
+          <ol className="install-steps">
+            {(locale === "zh"
+              ? [
+                  "安装 Docker Desktop for Mac（brew install --cask docker-desktop）并启动，等待菜单栏鲸鱼图标就绪。",
+                  "自行合法取得 Apple Music for Android 3.6.0-beta build 1109 安装包（.apk / .apkm），放到 ~/.amdl-wrapper-v2/apple-music.apk。",
+                  "在项目目录执行 bash scripts/setup-atmos-wrapper.sh；脚本会检出 0.0.2、校验原生库、构建容器并引导登录 Apple ID。",
+                  "重启本软件，或在「设置 → Dolby Atmos 原版 · Wrapper v2」点「检测连接」，看到「✓ 已就绪」即可下载 Atmos 原版。",
+                ]
+              : [
+                  "Install and launch Docker Desktop for Mac (brew install --cask docker-desktop).",
+                  "Place your own legally obtained Apple Music for Android 3.6.0-beta build 1109 package at ~/.amdl-wrapper-v2/apple-music.apk.",
+                  "Run bash scripts/setup-atmos-wrapper.sh in the project root; it checks out 0.0.2, verifies native libraries, builds the container and guides Apple ID sign-in.",
+                  "Restart this app or click Test connection under Settings → Dolby Atmos · Wrapper v2; once Ready is shown, Atmos downloads work.",
+                ]
+            ).map((step, i) => (
+              <li key={i} className="install-step">
+                <span className="install-step-num">{i + 1}.</span>
+                <span>{step}</span>
+              </li>
+            ))}
+          </ol>
+        </section>
       </div>
     </div>
   );

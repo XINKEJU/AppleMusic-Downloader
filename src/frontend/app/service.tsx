@@ -54,6 +54,24 @@ export interface FormState {
   template_folder_album: string;
   template_file_single_disc: string;
   max_concurrent_downloads?: number;
+  wrapper_enabled?: boolean;
+  wrapper_url?: string;
+  wrapper_decrypt_host?: string;
+  wrapper_decrypt_port?: number | string;
+}
+
+export interface WrapperStatus {
+  configured: boolean;
+  enabled: boolean;
+  url: string | null;
+  decrypt_host: string;
+  decrypt_port: number;
+  reachable: boolean;
+  version: string | null;
+  api_compatible: boolean;
+  auth_state: string | null;
+  playback_ready: boolean | null;
+  message: string;
 }
 
 export interface TaskInfo {
@@ -137,6 +155,10 @@ export const DEFAULT_FORM: FormState = {
   template_folder_album: "{album_artist}/{album}",
   template_file_single_disc: "{track:02d} {title}",
   max_concurrent_downloads: 2,
+  wrapper_enabled: true,
+  wrapper_url: "",
+  wrapper_decrypt_host: "127.0.0.1",
+  wrapper_decrypt_port: 10020,
 };
 
 // ── 状态映射 ──────────────────────────────────────────────────

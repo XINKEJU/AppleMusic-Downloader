@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { apiUrl, pickNativePath } from "../service";
 import { useI18n } from "../i18n";
-import type { DependencyCheckItem, DependencyCheckResponse } from "../service";
+import type { DependencyCheckItem, DependencyCheckResponse, WrapperStatus } from "../service";
 import { useAppStore } from "../appStore";
 import { useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
@@ -21,7 +21,48 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const [deps, setDeps] = useState<DependencyCheckItem[]>([]);
   const [checking, setChecking] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DepDownloadStatus>>({});
+  const [wrapperStatus, setWrapperStatus] = useState<WrapperStatus | null>(null);
+  const [wrapperTesting, setWrapperTesting] = useState(false);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const refreshWrapperStatus = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl("/api/wrapper/status"));
+      if (res.ok) setWrapperStatus((await res.json()) as WrapperStatus);
+    } catch {
+      /* keep previous status */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshWrapperStatus();
+  }, [refreshWrapperStatus]);
+
+  const testWrapper = useCallback(async () => {
+    setWrapperTesting(true);
+    try {
+      const res = await fetch(apiUrl("/api/wrapper/test"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          wrapper_enabled: form.wrapper_enabled ?? true,
+          wrapper_url: form.wrapper_url ?? "",
+          wrapper_decrypt_host: form.wrapper_decrypt_host || "127.0.0.1",
+          wrapper_decrypt_port: Number(form.wrapper_decrypt_port) || 10020,
+        }),
+      });
+      if (res.ok) setWrapperStatus((await res.json()) as WrapperStatus);
+    } catch {
+      /* keep previous status */
+    } finally {
+      setWrapperTesting(false);
+    }
+  }, [form.wrapper_enabled, form.wrapper_url, form.wrapper_decrypt_host, form.wrapper_decrypt_port]);
+
+  const wrapperReady =
+    wrapperStatus?.reachable &&
+    wrapperStatus?.api_compatible &&
+    (wrapperStatus?.auth_state === "authenticated" || wrapperStatus?.auth_state === "logged_in");
 
   // ── auto-check deps & poll only while downloads are active ──
   useEffect(() => {
@@ -184,10 +225,22 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               </option>
             </select>
             {form.codec_song === "atmos" && (
-              <div className="mt-1 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                {locale === "zh"
-                  ? "Atmos 为双密钥流，完整解密需本机运行 wrapper-v2；未配置时将自动回退到 AAC (web)。"
-                  : "Atmos is a dual-key stream: full decryption needs a local wrapper-v2 service; otherwise downloads fall back to AAC (web)."}
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                <span>
+                  {locale === "zh"
+                    ? "Atmos 为双密钥流，完整解密需 wrapper-v2；未就绪时自动回退 AAC (web)。"
+                    : "Atmos is a dual-key stream: full decryption needs wrapper-v2; otherwise falls back to AAC (web)."}
+                </span>
+                <span
+                  style={{ color: wrapperReady ? "var(--success)" : "var(--danger)" }}
+                >
+                  {wrapperReady
+                    ? (locale === "zh" ? "● wrapper 已就绪" : "● wrapper ready")
+                    : (locale === "zh" ? "● wrapper 未就绪" : "● wrapper not ready")}
+                </span>
+                <button type="button" className="btn-sm shrink-0" disabled={wrapperTesting} onClick={() => void testWrapper()}>
+                  {wrapperTesting ? "…" : (locale === "zh" ? "检测连接" : "Test")}
+                </button>
               </div>
             )}
           </Row>
@@ -234,6 +287,83 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               <option value="ko-KR">한국어</option>
             </select>
           </Row>
+        </Section>
+
+        {/* ══════ Dolby Atmos / wrapper-v2 ══════ */}
+        <Section title={locale === "zh" ? "Dolby Atmos 原版 · Wrapper v2" : "Dolby Atmos · Wrapper v2"}>
+          <ToggleRow
+            label={locale === "zh" ? "启用 Wrapper v2" : "Enable Wrapper v2"}
+            checked={form.wrapper_enabled ?? true}
+            onChange={(v) => set("wrapper_enabled", v)}
+          />
+          <Row label={locale === "zh" ? "Wrapper 地址" : "Wrapper URL"}>
+            <input
+              className="input w-full"
+              type="text"
+              value={form.wrapper_url ?? ""}
+              placeholder="http://127.0.0.1:8080"
+              onChange={(e) => set("wrapper_url", e.target.value)}
+            />
+          </Row>
+          <Row label={locale === "zh" ? "解密 TCP" : "Decrypt TCP"}>
+            <div className="flex w-full items-center gap-2">
+              <input
+                className="input min-w-0 flex-1"
+                type="text"
+                value={form.wrapper_decrypt_host ?? "127.0.0.1"}
+                placeholder="127.0.0.1"
+                onChange={(e) => set("wrapper_decrypt_host", e.target.value)}
+              />
+              <span style={{ color: "var(--text-muted)" }}>:</span>
+              <input
+                className="input w-24 shrink-0"
+                type="number"
+                min={1}
+                max={65535}
+                value={form.wrapper_decrypt_port ?? 10020}
+                onChange={(e) => set("wrapper_decrypt_port", Number(e.target.value))}
+              />
+            </div>
+          </Row>
+          <div className="settings-row" style={{ alignItems: "flex-start" }}>
+            <span className="settings-label">{locale === "zh" ? "连接状态" : "Status"}</span>
+            <div className="settings-control flex flex-col gap-1.5">
+              <div className="flex items-center gap-2">
+                <button type="button" className="btn-sm shrink-0" disabled={wrapperTesting} onClick={() => void testWrapper()}>
+                  {wrapperTesting ? "…" : (locale === "zh" ? "检测连接" : "Test connection")}
+                </button>
+                <span
+                  className="text-[12px]"
+                  style={{
+                    color: wrapperReady
+                      ? "var(--success)"
+                      : wrapperStatus?.reachable
+                        ? "var(--warning, var(--text-dim))"
+                        : "var(--text-muted)",
+                  }}
+                >
+                  {wrapperStatus
+                    ? wrapperReady
+                      ? (locale === "zh" ? "✓ 已就绪" : "✓ Ready")
+                      : wrapperStatus.reachable
+                        ? (locale === "zh" ? "◐ 已连接" : "◐ Connected")
+                        : (locale === "zh" ? "✗ 未连接" : "✗ Offline")
+                    : (locale === "zh" ? "尚未检测" : "Not checked")}
+                </span>
+              </div>
+              {wrapperStatus && (
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {wrapperStatus.message}
+                  {wrapperStatus.version && ` · v${wrapperStatus.version}`}
+                </div>
+              )}
+              <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {locale === "zh"
+                  ? "配置会保存在本机，从访达或 Dock 启动软件同样生效；搭建步骤见「安装指南」。"
+                  : "Saved locally and applied even when launched from Finder/Dock; see the install guide for setup steps."}
+              </div>
+            </div>
+          </div>
         </Section>
 
         {/* ══════ Toggles ══════ */}

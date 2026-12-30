@@ -32,6 +32,73 @@ pub fn merge_and_save(patch: &Value) -> Result<Value, SettingsError> {
     save_to(&paths::settings_file(), patch)
 }
 
+/// Resolved wrapper-v2 connection settings.
+///
+/// Settings persisted in `settings.json` take precedence over process
+/// environment variables. This is essential on macOS: a `.app` launched from
+/// Finder / Dock does not inherit shell exports, so `AMDL_WRAPPER_URL` set in
+/// `.zshrc` would otherwise never reach the embedded server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrapperConfig {
+    pub enabled: bool,
+    pub url: Option<String>,
+    pub decrypt_host: String,
+    pub decrypt_port: u16,
+}
+
+impl WrapperConfig {
+    pub fn is_ready(&self) -> bool {
+        self.enabled && self.url.is_some()
+    }
+}
+
+pub fn wrapper_config() -> WrapperConfig {
+    wrapper_config_from(&load())
+}
+
+pub fn wrapper_config_from(doc: &Value) -> WrapperConfig {
+    fn clean(value: Option<&str>) -> Option<String> {
+        value
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+    fn setting(doc: &Value, key: &str) -> Option<String> {
+        clean(
+            doc.get(key)
+                .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_number().map(|n| n.to_string())))
+                .as_deref(),
+        )
+    }
+    fn env(key: &str) -> Option<String> {
+        clean(std::env::var(key).ok().as_deref())
+    }
+
+    let enabled = doc
+        .get("wrapper_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            env("AMDL_WRAPPER_ENABLED")
+                .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+                .unwrap_or(true)
+        });
+    let url = setting(doc, "wrapper_url").or_else(|| env("AMDL_WRAPPER_URL"));
+    let decrypt_host = setting(doc, "wrapper_decrypt_host")
+        .or_else(|| env("AMDL_WRAPPER_DECRYPT_HOST"))
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let decrypt_port = setting(doc, "wrapper_decrypt_port")
+        .or_else(|| env("AMDL_WRAPPER_DECRYPT_PORT"))
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(10020);
+
+    WrapperConfig {
+        enabled,
+        url,
+        decrypt_host,
+        decrypt_port,
+    }
+}
+
 pub fn save_to(path: &Path, patch: &Value) -> Result<Value, SettingsError> {
     let mut existing = load_from(path);
     if let (Some(target), Some(source)) = (existing.as_object_mut(), patch.as_object()) {
@@ -80,5 +147,56 @@ mod tests {
         std::fs::write(&file, "{not json").unwrap();
         assert_eq!(load_from(&file), json!({}));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    struct EnvGuard(&'static str, Option<std::ffi::OsString>);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.1.take() {
+                Some(v) => std::env::set_var(self.0, v),
+                None => std::env::remove_var(self.0),
+            }
+        }
+    }
+
+    #[test]
+    fn wrapper_config_prefers_persisted_settings_over_env() {
+        let guard = EnvGuard(
+            "AMDL_WRAPPER_URL",
+            std::env::var_os("AMDL_WRAPPER_URL"),
+        );
+        std::env::set_var("AMDL_WRAPPER_URL", "http://127.0.0.1:9999");
+        let cfg = wrapper_config_from(&json!({
+            "wrapper_url": "http://127.0.0.1:8080",
+            "wrapper_decrypt_host": "192.168.1.9",
+            "wrapper_decrypt_port": "11020"
+        }));
+        assert_eq!(cfg.url.as_deref(), Some("http://127.0.0.1:8080"));
+        assert_eq!(cfg.decrypt_host, "192.168.1.9");
+        assert_eq!(cfg.decrypt_port, 11020);
+        assert!(cfg.is_ready());
+        drop(guard);
+    }
+
+    #[test]
+    fn wrapper_config_falls_back_to_env() {
+        let guard = EnvGuard(
+            "AMDL_WRAPPER_URL",
+            std::env::var_os("AMDL_WRAPPER_URL"),
+        );
+        std::env::set_var("AMDL_WRAPPER_URL", "http://127.0.0.1:10080");
+        let cfg = wrapper_config_from(&json!({}));
+        assert_eq!(cfg.url.as_deref(), Some("http://127.0.0.1:10080"));
+        assert!(cfg.is_ready());
+        drop(guard);
+    }
+
+    #[test]
+    fn wrapper_config_disabled_and_defaults() {
+        let cfg = wrapper_config_from(&json!({"wrapper_enabled": false}));
+        assert!(!cfg.is_ready());
+        let cfg = wrapper_config_from(&json!({"wrapper_decrypt_port": "not-a-port"}));
+        assert_eq!(cfg.decrypt_host, "127.0.0.1");
+        assert_eq!(cfg.decrypt_port, 10020);
     }
 }

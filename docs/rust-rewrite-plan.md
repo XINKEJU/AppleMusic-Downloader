@@ -342,3 +342,12 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
   - `amdl-mux/src/media.rs`：修正 `build_key_map` 只对「单描述 CENC」泛化 license key，恢复双描述 cbcs 的 desc 0 默认密钥 / desc 1 正式密钥区分；新增 `validate_output_audio`，在 mux 完成后按 stsz/stco 校验 EC-3 每 sample 的 `0x0B77` 同步字（坏帧 > 1% 即报错），`decrypt_and_mux_hex` 与 `decrypt_and_mux_wrapper` 均接入。
   - 前端 `settings.tsx`：Dolby Atmos 选项标注「需 wrapper-v2」，选中时显示双密钥与自动回退说明。
 - **验证**：`cargo test --workspace` 全通过（新增 `build_key_map` 双密钥与 EC-3 同步校验单测、`is_format_unavailable` 回退单测），新增代码 clippy 零告警；`npm test` 11/11、`tsc --noEmit`、`npm run build` 通过；真实重下复现确认 atmos 无 wrapper 时自动回退 `aac-web`（日志说明原因）、产出文件 248.46 s / 0 解码错误；用户坏文件已备份后替换为该完整版本，同名 `.lrc` 与 `Cover.jpg` 保留。
+
+## 20. Atmos 原版配置闭环：持久化 wrapper 设置与一键部署（同日第十二轮）
+
+- **问题**：此前 wrapper-v2 只从 `AMDL_WRAPPER_*` 进程环境变量读取，macOS 从 Finder / Dock 启动 `.app` 不继承 shell 导出，导致即便本机跑起 wrapper、GUI 下载仍会回退 AAC；且用户缺少可复现的部署与登录流程。
+- **核心层与服务端**：`settings.rs` 新增 `WrapperConfig` / `wrapper_config()` / `wrapper_config_from()`，持久化 `wrapper_enabled` / `wrapper_url` / `wrapper_decrypt_host` / `wrapper_decrypt_port` 优先于环境变量（字符串与数字端口均兼容）；`engine.rs` 改为 `wrapper_from_settings()`。`amdl-server/src/wrapper.rs` 新增 `GET /api/wrapper/status` 与 `POST /api/wrapper/test`，只读探测 `{url}/me`，返回 version 兼容性、认证态、`runtime.playback_ready` 与中文诊断，受统一 token + Host/Origin 鉴权保护（401 / 403 冒烟通过）。
+- **前端**：`service.tsx` 扩展 `FormState` 与 `WrapperStatus`；`settings.tsx` 新增「Dolby Atmos 原版 · Wrapper v2」区块（启用开关、HTTP 地址、解密 TCP Host/Port、检测连接、状态灯与版本/登录提示），Atmos 编码项旁直接显示就绪状态；`howToInstallDependencies.tsx` 追加四步 Atmos 配置指引。
+- **一键部署**：`scripts/setup-atmos-wrapper.sh` 固定检出上游 `glomatico/wrapper-v2` tag `0.0.2`（与本项目 0.0.2 协议一致；git clone 失败时回退源码归档），检查 Docker / jq / unzip，按 CPU 选 `arm64-v8a` 或 `x86_64`，提取并校验 Apple Music 3.6.0-beta build 1109 原生库，写 `.env`（HTTP 8080 / TCP 10020）并 `docker compose up -d --build`，等待 `/health` 就绪后交互式登录（凭据仅经 stdin 发送，不落盘），最后把地址与 `codec_song: "atmos"` 原子写入 `~/Library/Application Support/AppleMusicDownloader/settings.json`。
+- **验证**：`cargo test --workspace` 全通过（新增 `wrapper_config` 与 `/me` 探测单测），`cargo clippy -p amdl-app -p amdl-server --all-targets` 零告警；`npm test` 11/11、`tsc --noEmit`、`npm run build` 通过；隔离数据目录端到端验证「未配置 → 探测 mock 0.0.2 authenticated 就绪 → 保存后状态接口自动就绪」；`tauri build --bundles app` 后 `ditto` 覆盖安装 `/Applications/Apple Music Downloader.app`。
+- **仍需用户亲自提供**：Docker Desktop 安装（需管理员授权）、合法取得的 Apple Music Android 3.6.0-beta build 1109 安装包、Apple ID 登录与 2FA。上游 1.x 已改为 Temari `/context` + `/key` 协议，与本项目 0.0.2 客户端不兼容，故锁定 0.0.2 tag。

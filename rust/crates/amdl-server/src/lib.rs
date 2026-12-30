@@ -28,6 +28,7 @@ use amdl_core::{deps, ApiInfo, VERSION};
 pub mod library;
 pub mod local_library;
 pub mod playback;
+pub mod wrapper;
 
 /// Tasks are serialised at the manager level: `options.max_concurrent_downloads`
 /// controls track-level concurrency *within* one submission, while running two
@@ -190,6 +191,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/info", get(info))
         .route("/api/settings", get(get_settings).post(save_settings))
+        .route("/api/wrapper/status", get(wrapper::wrapper_status))
+        .route("/api/wrapper/test", post(wrapper::wrapper_test))
         .route("/api/account", get(library::account_status))
         .route("/api/account/logout", post(library::logout))
         .route("/api/library/songs", get(library::library_songs))

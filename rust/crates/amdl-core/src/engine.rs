@@ -23,6 +23,7 @@ use crate::interface::WidevineCdm;
 use crate::options::DownloadOptions;
 use crate::paths;
 use crate::playlist;
+use crate::settings;
 use crate::task::{DownloadExecutor, TaskReporter};
 use crate::template::PlaylistTags;
 use crate::widevine_cdm::WvdCdm;
@@ -201,16 +202,15 @@ fn is_format_unavailable(err: &ApiError) -> bool {
 }
 
 /// Optional wrapper-v2 service for FairPlay-licensed (dual-key) HLS streams.
-/// Enabled explicitly via `AMDL_WRAPPER_URL` plus the decrypt endpoint host/port.
-async fn wrapper_from_env() -> Option<Arc<WrapperApi>> {
-    let base = std::env::var("AMDL_WRAPPER_URL").ok()?;
-    let host = std::env::var("AMDL_WRAPPER_DECRYPT_HOST")
-        .unwrap_or_else(|_| "127.0.0.1".to_string());
-    let port = std::env::var("AMDL_WRAPPER_DECRYPT_PORT")
-        .ok()?
-        .parse::<u16>()
-        .ok()?;
-    WrapperApi::create(&base, &host, port, None, None)
+/// Reads persisted `settings.json` first (with `AMDL_WRAPPER_*` env fallback)
+/// so a `.app` launched from Finder/Dock uses the same configuration.
+async fn wrapper_from_settings() -> Option<Arc<WrapperApi>> {
+    let cfg = settings::wrapper_config();
+    if !cfg.is_ready() {
+        return None;
+    }
+    let base = cfg.url?;
+    WrapperApi::create(&base, &cfg.decrypt_host, cfg.decrypt_port, None, None)
         .await
         .ok()
         .map(Arc::new)
@@ -347,7 +347,7 @@ impl DownloadExecutor for NativeExecutor {
                 Some(Arc::new(cdm) as Arc<WvdCdm>)
             }
         };
-        let wrapper = wrapper_from_env().await;
+        let wrapper = wrapper_from_settings().await;
         if wrapper.is_some() {
             reporter.log("wrapper-v2 configured: FairPlay dual-key streams enabled");
         }
