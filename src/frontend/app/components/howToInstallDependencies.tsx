@@ -153,16 +153,16 @@ export default function HowToInstallDependencies({ onBack }: { onBack: () => voi
           <ol className="install-steps">
             {(locale === "zh"
               ? [
-                  "在项目根目录执行 bash scripts/setup-atmos-native.sh；脚本会下载并 SHA-256 校验官方 macOS arm64 运行时（约 32 MB）。",
-                  "按提示输入 Apple ID 与密码（不回显、不落盘），如有双重认证按提示输入 6 位验证码；会话仅保存在本机 ~/.amdl-native/session。",
-                  "脚本会启动后台常驻服务（127.0.0.1:12340）并自动写入软件设置，可运行 bash scripts/setup-atmos-native.sh status 随时查看状态。",
-                  "在「设置 → Dolby Atmos 原版 · macOS 原生」点「检测连接」，看到「✓ 已就绪」后选择 Atmos 原版即可下载；非 Atmos 歌曲自动回退 AAC (web)。",
+                  "原生解密引擎已内置在 macOS 版应用中，无需安装 Docker、Linux 虚拟机、外部脚本或自备 APK；打开软件即可自动管理。",
+                  "进入「设置 → Dolby Atmos 原版 · macOS 原生」，在 Apple ID 登录栏输入账号与密码；凭据仅发往本机内置引擎，不写入软件配置文件。",
+                  "如提示双重认证，输入 6 位验证码；登录后内置引擎会自动在本机回环地址启动，退出应用时自动关闭。",
+                  "看到「✓ 已就绪」后选择 Atmos 原版即可下载；非 Atmos 歌曲自动回退 AAC (web)。",
                 ]
               : [
-                  "Run bash scripts/setup-atmos-native.sh in the project root; it downloads and SHA-256 verifies the official macOS arm64 runtime (~32 MB).",
-                  "Enter your Apple ID and hidden password when prompted, plus the 6-digit 2FA code if required; the session stays local in ~/.amdl-native/session.",
-                  "The script starts a background service (127.0.0.1:12340) and saves the address in app settings; use bash scripts/setup-atmos-native.sh status anytime.",
-                  "Click Test connection under Settings → Dolby Atmos Lossless · macOS Native; once Ready is shown, select Atmos and download. Non-Atmos songs fall back to AAC (web).",
+                  "The native decryption engine is bundled inside the macOS app — no Docker, Linux VM, external script, or APK needed. The app manages it automatically.",
+                  "Open Settings → Dolby Atmos Lossless · macOS Native and sign in with your Apple ID; credentials go only to the local bundled engine.",
+                  "Enter the 6-digit 2FA code if prompted. Once signed in, the bundled engine starts on a local loopback port and stops when the app quits.",
+                  "Once Ready is shown, select Atmos and download. Non-Atmos songs fall back to AAC (web).",
                 ]
             ).map((step, i) => (
               <li key={i} className="install-step">

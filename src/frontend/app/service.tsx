@@ -65,6 +65,8 @@ export interface FormState {
 export interface NativeStatus {
   configured: boolean;
   enabled: boolean;
+  bundled: boolean;
+  signed_in: boolean;
   endpoint: string;
   reachable: boolean;
   authenticated: boolean;

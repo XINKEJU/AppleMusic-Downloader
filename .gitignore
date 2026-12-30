@@ -74,6 +74,8 @@ start.sh
 # ── Rust ────────────────────────────────────────────────────
 rust/target/
 rust/crates/amdl-app/gen/
+# Bundled macOS arm64 native-lite runtime (fetch via scripts/fetch-native-runtime.sh)
+rust/crates/amdl-app/resources/native-lite/
 **/*.rs.bk
 *.pdb
 

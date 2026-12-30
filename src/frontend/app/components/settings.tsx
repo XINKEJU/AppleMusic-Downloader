@@ -25,6 +25,12 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const [wrapperTesting, setWrapperTesting] = useState(false);
   const [nativeStatus, setNativeStatus] = useState<NativeStatus | null>(null);
   const [nativeTesting, setNativeTesting] = useState(false);
+  const [nativeAppleId, setNativeAppleId] = useState("");
+  const [nativePassword, setNativePassword] = useState("");
+  const [native2fa, setNative2fa] = useState("");
+  const [native2faPending, setNative2faPending] = useState(false);
+  const [nativeAuthBusy, setNativeAuthBusy] = useState(false);
+  const [nativeAuthMsg, setNativeAuthMsg] = useState("");
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const refreshNativeStatus = useCallback(async () => {
@@ -42,10 +48,12 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
       const res = await fetch(apiUrl("/api/native/test"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          native_lite_enabled: form.native_lite_enabled ?? true,
-          native_lite_url: form.native_lite_url || "http://127.0.0.1:12340",
-        }),
+        body: JSON.stringify(nativeStatus?.bundled
+          ? { native_lite_enabled: form.native_lite_enabled ?? true, native_lite_embedded: true }
+          : {
+              native_lite_enabled: form.native_lite_enabled ?? true,
+              native_lite_url: form.native_lite_url || "http://127.0.0.1:12340",
+            }),
       });
       if (res.ok) setNativeStatus((await res.json()) as NativeStatus);
     } catch {
@@ -53,7 +61,69 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
     } finally {
       setNativeTesting(false);
     }
-  }, [form.native_lite_enabled, form.native_lite_url]);
+  }, [form.native_lite_enabled, form.native_lite_url, nativeStatus?.bundled]);
+
+  const loginNative = useCallback(async () => {
+    setNativeAuthBusy(true);
+    setNativeAuthMsg("");
+    try {
+      const res = await fetch(apiUrl("/api/native/login"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: nativeAppleId, password: nativePassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.message || (locale === "zh" ? "登录失败" : "Sign-in failed"));
+      setNativePassword("");
+      if (data.requires_2fa) {
+        setNative2faPending(true);
+        setNativeAuthMsg(locale === "zh" ? "请输入 6 位双重认证验证码" : "Enter the 6-digit 2FA code");
+      } else {
+        setNative2faPending(false);
+        setNativeAuthMsg(locale === "zh" ? "✓ Apple ID 登录成功，内置原生引擎已就绪" : "✓ Signed in; bundled native engine is ready");
+        await refreshNativeStatus();
+      }
+    } catch (err) {
+      setNativeAuthMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setNativeAuthBusy(false);
+    }
+  }, [nativeAppleId, nativePassword, locale, refreshNativeStatus]);
+
+  const verifyNative2fa = useCallback(async () => {
+    setNativeAuthBusy(true);
+    setNativeAuthMsg("");
+    try {
+      const res = await fetch(apiUrl("/api/native/login/2fa"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: native2fa }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || data.message || (locale === "zh" ? "验证失败" : "Verification failed"));
+      setNative2faPending(false);
+      setNative2fa("");
+      setNativeAuthMsg(locale === "zh" ? "✓ 双重认证通过，内置原生引擎已就绪" : "✓ 2FA verified; bundled native engine is ready");
+      await refreshNativeStatus();
+    } catch (err) {
+      setNativeAuthMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setNativeAuthBusy(false);
+    }
+  }, [native2fa, locale, refreshNativeStatus]);
+
+  const logoutNative = useCallback(async () => {
+    setNativeAuthBusy(true);
+    setNativeAuthMsg("");
+    try {
+      const res = await fetch(apiUrl("/api/native/logout"), { method: "POST" });
+      if (res.ok) setNativeStatus((await res.json()) as NativeStatus);
+      setNative2faPending(false);
+      setNativeAuthMsg(locale === "zh" ? "已退出内置原生引擎的 Apple ID 登录" : "Signed out of the bundled native engine");
+    } finally {
+      setNativeAuthBusy(false);
+    }
+  }, [locale]);
 
   const refreshWrapperStatus = useCallback(async () => {
     try {
@@ -339,7 +409,10 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
             <input
               className="input w-full"
               type="text"
-              value={form.native_lite_url ?? "http://127.0.0.1:12340"}
+              disabled={!!nativeStatus?.bundled}
+              value={nativeStatus?.bundled && nativeStatus.endpoint
+                ? nativeStatus.endpoint
+                : (form.native_lite_url ?? "http://127.0.0.1:12340")}
               placeholder="http://127.0.0.1:12340"
               onChange={(e) => set("native_lite_url", e.target.value)}
             />
@@ -377,12 +450,98 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                 </div>
               )}
               <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                {locale === "zh"
-                  ? "无需 Docker 或 Linux 虚拟机：在项目根目录运行 bash scripts/setup-atmos-native.sh 安装并登录一次，即可下载 Atmos 原版（本机硬件 AES 解密）。"
-                  : "No Docker or Linux VM: run bash scripts/setup-atmos-native.sh once to install and sign in, then download lossless Atmos (decrypted locally with hardware AES)."}
+                {nativeStatus?.bundled
+                  ? (locale === "zh"
+                      ? "原生解密引擎已内置在应用中，无需 Docker、Linux 虚拟机或外部脚本；登录一次即可下载 Atmos 原版（本机硬件 AES 解密）。"
+                      : "The native decryption engine is bundled in this app — no Docker, Linux VM or external script. Sign in once to download lossless Atmos (decrypted locally with hardware AES).")
+                  : (locale === "zh"
+                      ? "当前使用外部原生服务地址；如需改用内置引擎，请清空地址并确保 native_lite_embedded 未关闭。"
+                      : "Using an external native service URL. Clear the URL (and keep native_lite_embedded enabled) to use the bundled engine.")}
               </div>
             </div>
           </div>
+          {nativeStatus?.bundled && (
+            <div className="settings-row" style={{ alignItems: "flex-start" }}>
+              <span className="settings-label">{locale === "zh" ? "Apple ID 登录" : "Apple ID sign-in"}</span>
+              <div className="settings-control flex flex-col gap-2">
+                {nativeStatus.authenticated ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[12px]" style={{ color: "var(--success)" }}>
+                      ✓ {nativeStatus.apple_id || (locale === "zh" ? "已登录" : "Signed in")}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={nativeAuthBusy}
+                      onClick={() => void logoutNative()}
+                    >
+                      {locale === "zh" ? "退出登录" : "Sign out"}
+                    </button>
+                  </div>
+                ) : native2faPending ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      className="input w-40"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={native2fa}
+                      placeholder={locale === "zh" ? "6 位验证码" : "6-digit code"}
+                      onChange={(e) => setNative2fa(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={nativeAuthBusy || native2fa.length !== 6}
+                      onClick={() => void verifyNative2fa()}
+                    >
+                      {nativeAuthBusy ? "…" : (locale === "zh" ? "验证并启动" : "Verify & start")}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      className="input w-52"
+                      type="text"
+                      autoComplete="username"
+                      value={nativeAppleId}
+                      placeholder={locale === "zh" ? "Apple ID" : "Apple ID"}
+                      onChange={(e) => setNativeAppleId(e.target.value)}
+                    />
+                    <input
+                      className="input w-48"
+                      type="password"
+                      autoComplete="current-password"
+                      value={nativePassword}
+                      placeholder={locale === "zh" ? "密码" : "Password"}
+                      onChange={(e) => setNativePassword(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && nativeAppleId.trim() && nativePassword) void loginNative();
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={nativeAuthBusy || !nativeAppleId.trim() || !nativePassword}
+                      onClick={() => void loginNative()}
+                    >
+                      {nativeAuthBusy ? "…" : (locale === "zh" ? "登录并启动" : "Sign in & start")}
+                    </button>
+                  </div>
+                )}
+                {nativeAuthMsg && (
+                  <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    {nativeAuthMsg}
+                  </div>
+                )}
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {locale === "zh"
+                    ? "Apple ID 凭据仅发送给本机内置引擎，不写入软件配置文件。"
+                    : "Apple ID credentials go only to the local bundled engine and are never written to the app settings file."}
+                </div>
+              </div>
+            </div>
+          )}
         </Section>
 
         {/* ══════ Dolby Atmos / wrapper-v2 fallback ══════ */}

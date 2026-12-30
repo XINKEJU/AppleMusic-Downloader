@@ -29,6 +29,7 @@ pub mod library;
 pub mod local_library;
 pub mod playback;
 pub mod native;
+pub mod native_embedded;
 pub mod wrapper;
 
 /// Tasks are serialised at the manager level: `options.max_concurrent_downloads`
@@ -48,6 +49,8 @@ pub struct AppState {
     /// When set (desktop embedded server), only requests targeting this exact
     /// Host / Origin are accepted. Blocks DNS rebinding against loopback.
     pub allowed_host: Option<String>,
+    /// Lifecycle manager for the bundled macOS arm64 native-lite runtime.
+    pub native: Arc<native_embedded::NativeSupervisor>,
 }
 
 fn open_default_store() -> Store {
@@ -84,6 +87,7 @@ impl AppState {
             caches: library::Caches::default(),
             db,
             allowed_host: None,
+            native: Arc::new(native_embedded::NativeSupervisor::new()),
         }
     }
 }
@@ -194,6 +198,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/settings", get(get_settings).post(save_settings))
         .route("/api/native/status", get(native::native_status))
         .route("/api/native/test", post(native::native_test))
+        .route("/api/native/login", post(native::native_login))
+        .route("/api/native/login/2fa", post(native::native_login_2fa))
+        .route("/api/native/logout", post(native::native_logout))
         .route("/api/wrapper/status", get(wrapper::wrapper_status))
         .route("/api/wrapper/test", post(wrapper::wrapper_test))
         .route("/api/account", get(library::account_status))
@@ -250,13 +257,21 @@ pub async fn serve_listener(
         tokio::spawn(async move { library::warm_account(&warm).await; });
         let warm = state.clone();
         tokio::spawn(async move { library::warm_catalog_api(&warm).await; });
+        let native = state.native.clone();
+        tokio::spawn(async move {
+            if let Err(err) = native.ensure_running().await {
+                tracing::debug!(error = %err, "bundled native runtime not ready yet");
+            }
+        });
     }
-    let app = build_router(state);
-    axum::serve(
+    let app = build_router(state.clone());
+    let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .await?;
+    .await;
+    state.native.shutdown().await;
+    result?;
     Ok(())
 }
 
@@ -288,7 +303,18 @@ async fn save_settings(State(state): State<AppState>, Json(payload): Json<Value>
         )
             .into_response();
     }
-    match settings::merge_and_save(&payload) {
+    // When the bundled helper is running, its ephemeral loopback URL is the
+    // source of truth; never let a stale settings form overwrite it.
+    let mut patch = payload;
+    if native_embedded::NativeSupervisor::embedded_allowed() {
+        if let Some(url) = state.native.running_url().await {
+            if let Some(obj) = patch.as_object_mut() {
+                obj.insert("native_lite_url".into(), json!(url));
+                obj.insert("native_lite_embedded".into(), json!(true));
+            }
+        }
+    }
+    match settings::merge_and_save(&patch) {
         Ok(_) => {
             // Account/library caches are keyed by cookies_path; any settings
             // change may switch the active account, so drop both.

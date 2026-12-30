@@ -23,7 +23,8 @@
       "icons/icon@2x.png"
     ],
     "resources": {
-      "../../../src/frontend/out": "frontend"
+      "../../../src/frontend/out": "frontend",
+      "resources/native-lite": "native-lite"
     },
     "macOS": {
       "minimumSystemVersion": "10.15",
