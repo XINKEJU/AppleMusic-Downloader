@@ -5,6 +5,7 @@
 //! gamdl's `AppleMusicSongDownloader` + `AppleMusicDownloader`.
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -210,6 +211,45 @@ async fn write_sidecar(path: &Path, data: &[u8]) -> Result<(), ApiError> {
 /// fetch, decrypt, mux and tagging.
 ///
 /// `on_progress` reports HLS segment/byte progress.
+/// Decode the final audio file once with `ffmpeg` to catch decryption/muxing
+/// corruption that is not visible in the MP4 sample table (e.g. ALAC dual-key
+/// streams). Skipped when `ffmpeg` is unavailable so downloads are not blocked
+/// on hosts without it.
+async fn validate_decoded_audio(path: &Path, ffmpeg_path: &str) -> Result<(), ApiError> {
+    let ffmpeg = if ffmpeg_path.trim().is_empty() {
+        "ffmpeg"
+    } else {
+        ffmpeg_path.trim()
+    };
+    if tokio::process::Command::new(ffmpeg)
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_err()
+    {
+        return Ok(());
+    }
+    let output = tokio::process::Command::new(ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-f", "null", "-"])
+        .output()
+        .await?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let first_error = stderr
+        .lines()
+        .find(|line| line.to_ascii_lowercase().contains("error"))
+        .map(str::trim);
+    if let Some(err) = first_error {
+        return Err(ApiError::Invalid(format!(
+            "downloaded audio failed decode validation: {err}"
+        )));
+    }
+    Ok(())
+}
+
 pub async fn download_song<F>(
     api: &AppleMusicApi,
     ctx: &DownloadContext,
@@ -343,8 +383,27 @@ where
         Widevine { pssh: String },
         FairPlay { key: String },
     }
+    // Enhanced HLS variants (Atmos / ALAC / etc.) are dual-key streams: the
+    // first ~15s prefetch segment is encrypted with the Widevine default key,
+    // while the rest requires the FairPlay content key via wrapper-v2. Choosing
+    // Widevine in that case decrypts only the prefetch and silently corrupts
+    // the licensed segments, so fail fast and let the codec fallback chain pick
+    // a fully decryptable variant when no wrapper is available.
     let plan = if stream.drm_free {
         DecryptPlan::DrmFree
+    } else if let Some(key) = stream.fairplay_key.clone() {
+        if ctx.wrapper.is_none() {
+            return Err(ApiError::Invalid(
+                "format requires wrapper-v2 for FairPlay content key (dual-key stream); configure AMDL_WRAPPER_URL or choose a standard codec"
+                    .into(),
+            ));
+        }
+        if stream.widevine_pssh.is_some() && ctx.cdm.is_none() {
+            return Err(ApiError::Invalid(
+                "stream is Widevine protected but no CDM (.wvd) was configured".into(),
+            ));
+        }
+        DecryptPlan::FairPlay { key }
     } else if let Some(pssh) = stream.widevine_pssh.clone() {
         if ctx.cdm.is_none() {
             return Err(ApiError::Invalid(
@@ -352,13 +411,6 @@ where
             ));
         }
         DecryptPlan::Widevine { pssh }
-    } else if let Some(key) = stream.fairplay_key.clone() {
-        if ctx.wrapper.is_none() {
-            return Err(ApiError::Invalid(
-                "stream is FairPlay protected but no wrapper was configured".into(),
-            ));
-        }
-        DecryptPlan::FairPlay { key }
     } else {
         return Err(ApiError::Invalid(
             "stream is encrypted but carries no Widevine PSSH or FairPlay key".into(),
@@ -449,6 +501,10 @@ where
         }
         let _ = tokio::fs::remove_file(&staging).await;
     }
+
+    // Catch any remaining decrypt/mux corruption (e.g. ALAC dual-key streams)
+    // before the file is reported as downloaded.
+    validate_decoded_audio(&final_path, &options.ffmpeg_path).await?;
 
     // Write iTunes-style tags (title/artist/album/track/lyrics/cover/ids).
     let atoms = tags.to_atoms(cover_art.as_ref(), options.exclude_tags.as_deref());

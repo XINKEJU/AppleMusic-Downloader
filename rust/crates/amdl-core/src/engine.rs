@@ -26,6 +26,7 @@ use crate::playlist;
 use crate::task::{DownloadExecutor, TaskReporter};
 use crate::template::PlaylistTags;
 use crate::widevine_cdm::WvdCdm;
+use crate::wrapper::WrapperApi;
 
 /// Maximum download attempts per track (gamdl: 3 attempts, 1.5 s apart).
 const MAX_ATTEMPTS: u32 = 3;
@@ -184,7 +185,35 @@ fn song_codec_priority(primary: SongCodec) -> Vec<SongCodec> {
 }
 
 fn is_format_unavailable(err: &ApiError) -> bool {
-    matches!(err, ApiError::NotFound(msg) if msg.contains("format not available"))
+    match err {
+        ApiError::NotFound(msg) if msg.contains("format not available") => true,
+        // Dual-key (FairPlay) and corrupt-decrypt failures must also fall
+        // through the codec chain instead of leaving an unplayable file.
+        ApiError::Invalid(msg)
+            if msg.contains("requires wrapper-v2")
+                || msg.contains("failed decode validation")
+                || msg.contains("EC-3 decrypt verification failed") =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Optional wrapper-v2 service for FairPlay-licensed (dual-key) HLS streams.
+/// Enabled explicitly via `AMDL_WRAPPER_URL` plus the decrypt endpoint host/port.
+async fn wrapper_from_env() -> Option<Arc<WrapperApi>> {
+    let base = std::env::var("AMDL_WRAPPER_URL").ok()?;
+    let host = std::env::var("AMDL_WRAPPER_DECRYPT_HOST")
+        .unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port = std::env::var("AMDL_WRAPPER_DECRYPT_PORT")
+        .ok()?
+        .parse::<u16>()
+        .ok()?;
+    WrapperApi::create(&base, &host, port, None, None)
+        .await
+        .ok()
+        .map(Arc::new)
 }
 
 /// Music-video codec fallback chain (gamdl parity): requested codec first,
@@ -229,8 +258,15 @@ async fn download_track_with_retry(
             Ok(song) => return Ok(Some(song)),
             Err(err) => {
                 if codec_index + 1 < candidates.len() && is_format_unavailable(&err) {
+                    let reason = if err.to_string().contains("wrapper-v2") {
+                        "requires wrapper-v2 for FairPlay dual-key content".to_string()
+                    } else if err.to_string().contains("decode validation") {
+                        "decrypted audio failed integrity check".to_string()
+                    } else {
+                        describe_error(&err)
+                    };
                     reporter.log(format!(
-                        "codec {} unavailable for \"{}\", trying {}",
+                        "codec {} unavailable for \"{}\" ({reason}), trying {}",
                         codec.unwrap().as_str(),
                         track.title(),
                         candidates[codec_index + 1].unwrap().as_str()
@@ -311,6 +347,10 @@ impl DownloadExecutor for NativeExecutor {
                 Some(Arc::new(cdm) as Arc<WvdCdm>)
             }
         };
+        let wrapper = wrapper_from_env().await;
+        if wrapper.is_some() {
+            reporter.log("wrapper-v2 configured: FairPlay dual-key streams enabled");
+        }
         let options = Arc::new(options);
 
         let mut downloaded = 0usize;
@@ -372,6 +412,7 @@ impl DownloadExecutor for NativeExecutor {
                 .map(|(index, track)| {
                     let api = Arc::clone(&api);
                     let cdm = cdm.clone();
+                    let wrapper = wrapper.clone();
                     let options = Arc::clone(&options);
                     let reporter = reporter.clone();
                     let batch_done = Arc::clone(&batch_done);
@@ -385,7 +426,7 @@ impl DownloadExecutor for NativeExecutor {
                         }
                         let ctx = DownloadContext {
                             cdm: cdm.as_ref().map(|c| c.clone() as Arc<dyn WidevineCdm>),
-                            wrapper: None,
+                            wrapper: wrapper.clone(),
                         };
                         let title = track.title();
                         reporter.log(format!(
@@ -555,6 +596,22 @@ fn describe_error(err: &ApiError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dual_key_and_decode_failures_trigger_codec_fallback() {
+        assert!(is_format_unavailable(&ApiError::Invalid(
+            "format requires wrapper-v2 for FairPlay content key (dual-key stream)".into()
+        )));
+        assert!(is_format_unavailable(&ApiError::Invalid(
+            "downloaded audio failed decode validation: error decoding audio block".into()
+        )));
+        assert!(is_format_unavailable(&ApiError::NotFound(
+            "format not available for codec atmos".into()
+        )));
+        assert!(!is_format_unavailable(&ApiError::Invalid(
+            "cookies.txt not found".into()
+        )));
+    }
 
     #[test]
     fn parses_bare_song_id() {

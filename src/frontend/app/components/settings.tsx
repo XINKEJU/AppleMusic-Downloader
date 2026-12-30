@@ -179,8 +179,17 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
             <select className="input" value={form.codec_song} onChange={(e) => set("codec_song", e.target.value)}>
               <option value="aac-web">AAC (web)</option>
               <option value="aac-he-web">AAC-HE (web)</option>
-              <option value="atmos">Dolby Atmos</option>
+              <option value="atmos">
+                {locale === "zh" ? "Dolby Atmos（需 wrapper-v2）" : "Dolby Atmos (requires wrapper-v2)"}
+              </option>
             </select>
+            {form.codec_song === "atmos" && (
+              <div className="mt-1 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {locale === "zh"
+                  ? "Atmos 为双密钥流，完整解密需本机运行 wrapper-v2；未配置时将自动回退到 AAC (web)。"
+                  : "Atmos is a dual-key stream: full decryption needs a local wrapper-v2 service; otherwise downloads fall back to AAC (web)."}
+              </div>
+            )}
           </Row>
           <Row label={t("settings.codec_mv")}>
             <select className="input" value={form.codec_music_video} onChange={(e) => set("codec_music_video", e.target.value)}>

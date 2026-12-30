@@ -964,15 +964,23 @@ fn decrypt_sample_hex(
 /// 1), so every sample resolves to `desc_index == 0`. Only the content key
 /// returned by the license server can decrypt them; mapping index 0 to
 /// `DEFAULT_SONG_DECRYPTION_KEY` silently corrupts the whole stream.
+///
+/// Enhanced cbcs streams (Atmos / ALAC) have two descriptions: index 0 is the
+/// 15-second prefetch encrypted with `DEFAULT_SONG_DECRYPTION_KEY`, index 1 is
+/// the licensed content encrypted with a separate FairPlay key. Using
+/// `track_key` for *all* descriptions would corrupt the prefetch segment, and
+/// using the default key for all descriptions would corrupt the licensed
+/// segments. Callers must route those streams through the FairPlay wrapper.
 fn build_key_map(
     use_cenc: bool,
     use_single_content_key: bool,
     desc_indices: impl IntoIterator<Item = usize>,
     track_key: [u8; 16],
 ) -> HashMap<usize, [u8; 16]> {
+    let indices: Vec<usize> = desc_indices.into_iter().collect();
     let mut keys = HashMap::new();
-    if use_single_content_key || use_cenc {
-        for index in desc_indices {
+    if use_single_content_key || (use_cenc && indices.iter().all(|&i| i == 0)) {
+        for index in indices {
             keys.insert(index, track_key);
         }
     } else {
@@ -1481,6 +1489,69 @@ fn write_decrypted_media_native(
     write_mdat_from_sources(&mut file, &sources)
 }
 
+/// Reject silently corrupted E-AC-3 output before it reaches the library.
+///
+/// Every valid EC-3 sample in an MP4 starts with the 0x0B77 sync word. If a
+/// multi-key stream was decrypted with the wrong key (for example a prefetch
+/// key applied to licensed segments), the sync word disappears from the
+/// affected samples. Checking the sync ratio catches that failure at download
+/// time instead of leaving a file that stalls mid-playback.
+fn validate_output_audio(path: &str) -> MuxResult<()> {
+    let data = std::fs::read(path).map_err(io_err)?;
+    let Some(moov) = crate::mp4::extract_top_level_box(&data, b"moov") else {
+        return Ok(());
+    };
+    let Some(trak) = crate::mp4::find_track_by_handler(&moov, b"soun") else {
+        return Ok(());
+    };
+    let Some(mdia) = crate::mp4::find_child_box(&trak, b"mdia", 8) else {
+        return Ok(());
+    };
+    let Some(minf) = crate::mp4::find_child_box(&mdia, b"minf", 8) else {
+        return Ok(());
+    };
+    let Some(stbl) = crate::mp4::find_child_box(&minf, b"stbl", 8) else {
+        return Ok(());
+    };
+    let Some(stsd) = crate::mp4::find_child_box(&stbl, b"stsd", 8) else {
+        return Ok(());
+    };
+    if find_subslice(&stsd, b"ec-3").is_none() {
+        return Ok(());
+    }
+    let (Some(stsz), Some(stco)) = (
+        crate::mp4::find_child_box(&stbl, b"stsz", 8),
+        crate::mp4::find_child_box(&stbl, b"stco", 8),
+    ) else {
+        return Ok(());
+    };
+    let uniform_size = be_u32(&stsz, 12).unwrap_or(0) as usize;
+    let count = be_u32(&stsz, 16).unwrap_or(0) as usize;
+    let chunk_count = be_u32(&stco, 12).unwrap_or(0) as usize;
+    if count == 0 || chunk_count != 1 {
+        return Ok(());
+    }
+    let mut pos = be_u32(&stco, 16).unwrap_or(0) as usize;
+    let mut bad = 0usize;
+    for i in 0..count {
+        let size = if uniform_size > 0 {
+            uniform_size
+        } else {
+            be_u32(&stsz, 20 + i * 4).unwrap_or(0) as usize
+        };
+        if size >= 2 && data.get(pos..pos + 2) != Some(&[0x0b, 0x77][..]) {
+            bad += 1;
+        }
+        pos = pos.saturating_add(size);
+    }
+    if bad * 100 > count {
+        return Err(invalid_err(format!(
+            "EC-3 decrypt verification failed: {bad}/{count} samples lack the 0x0B77 sync word (wrong content key or unsupported dual-key stream)"
+        )));
+    }
+    Ok(())
+}
+
 pub fn decrypt_and_mux_hex(
     decryption_key_audio: String,
     input_audio_path: String,
@@ -1548,7 +1619,8 @@ pub fn decrypt_and_mux_hex(
             &output_path,
             m4v_brand,
         )
-        .map_err(io_err)
+        .map_err(io_err)?;
+        validate_output_audio(&output_path)
     })()
 }
 
@@ -1623,7 +1695,8 @@ pub fn decrypt_and_mux_wrapper(
             &output_path,
             m4v_brand,
         )
-        .map_err(io_err)
+        .map_err(io_err)?;
+        validate_output_audio(&output_path)
     })()
 }
 
@@ -1776,5 +1849,95 @@ mod tests {
 
         assert_eq!(output, b"queuedclear");
         assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn build_key_map_handles_single_and_dual_key_streams() {
+        let track_key = [0xAAu8; 16];
+        let default_key = DEFAULT_SONG_DECRYPTION_KEY;
+
+        // Single-description Widevine CENC (aac-web / ctrp256): license key
+        // applies to description 0.
+        let cenc = build_key_map(true, false, [0, 0, 0], track_key);
+        assert_eq!(cenc.get(&0), Some(&track_key));
+
+        // Dual-description cbcs (Atmos / ALAC): prefetch uses default key,
+        // licensed content uses the FairPlay key.
+        let dual = build_key_map(false, false, [0, 1, 1], track_key);
+        assert_eq!(dual.get(&0), Some(&default_key));
+        assert_eq!(dual.get(&1), Some(&track_key));
+
+        let single = build_key_map(false, true, [0, 1], track_key);
+        assert_eq!(single.get(&0), Some(&track_key));
+        assert_eq!(single.get(&1), Some(&track_key));
+    }
+
+    #[test]
+    fn ec3_sync_validation_accepts_clean_and_rejects_corrupt_samples() {
+        fn test_box(typ: &[u8; 4], content: &[u8]) -> Vec<u8> {
+            let mut out = ((content.len() + 8) as u32).to_be_bytes().to_vec();
+            out.extend_from_slice(typ);
+            out.extend_from_slice(content);
+            out
+        }
+        fn full_box(typ: &[u8; 4], content: &[u8]) -> Vec<u8> {
+            let mut body = vec![0u8; 4];
+            body.extend_from_slice(content);
+            test_box(typ, &body)
+        }
+        fn moov_for(mdat_offset: u32) -> Vec<u8> {
+            let mut stsd = 1u32.to_be_bytes().to_vec();
+            stsd.extend_from_slice(&test_box(b"ec-3", &[0u8; 24]));
+            let stsd = full_box(b"stsd", &stsd);
+            let mut stsz = 4u32.to_be_bytes().to_vec();
+            stsz.extend_from_slice(&10u32.to_be_bytes());
+            let stsz = full_box(b"stsz", &stsz);
+            let mut stco = 1u32.to_be_bytes().to_vec();
+            stco.extend_from_slice(&mdat_offset.to_be_bytes());
+            let stco = full_box(b"stco", &stco);
+            let mut stbl = stsd;
+            stbl.extend_from_slice(&stsz);
+            stbl.extend_from_slice(&stco);
+            let stbl = test_box(b"stbl", &stbl);
+            let minf = test_box(b"minf", &stbl);
+            let mut hdlr = vec![0u8; 4];
+            hdlr.extend_from_slice(b"soun");
+            let mdia = test_box(
+                b"mdia",
+                &[full_box(b"hdlr", &hdlr), minf].concat(),
+            );
+            test_box(b"moov", &test_box(b"trak", &mdia))
+        }
+
+        let ftyp = test_box(b"ftyp", b"M4A \0\0\0\0M4A isom");
+        let moov = moov_for(0);
+        let mdat_offset = (ftyp.len() + moov.len() + 8) as u32;
+        let moov = moov_for(mdat_offset);
+        assert_eq!(ftyp.len() + moov.len() + 8, mdat_offset as usize);
+
+        let path = std::env::temp_dir().join(format!("amdl-ec3-validate-{}.m4a", std::process::id()));
+        let mut file = File::create(&path).unwrap();
+        file.write_all(&ftyp).unwrap();
+        file.write_all(&moov).unwrap();
+        file.write_all(&((10 * 4 + 8) as u32).to_be_bytes()).unwrap();
+        file.write_all(b"mdat").unwrap();
+        for _ in 0..10 {
+            file.write_all(&[0x0b, 0x77, 0x05, 0xff]).unwrap();
+        }
+        drop(file);
+        validate_output_audio(&path.to_string_lossy()).unwrap();
+
+        let mut file = File::create(&path).unwrap();
+        file.write_all(&ftyp).unwrap();
+        file.write_all(&moov).unwrap();
+        file.write_all(&((10 * 4 + 8) as u32).to_be_bytes()).unwrap();
+        file.write_all(b"mdat").unwrap();
+        for _ in 0..10 {
+            file.write_all(&[0xf8, 0x56, 0x76, 0x95]).unwrap();
+        }
+        drop(file);
+        let err = validate_output_audio(&path.to_string_lossy()).unwrap_err();
+        assert!(err.to_string().contains("10/10 samples lack"), "{err}");
+        let _ = std::fs::remove_file(&path);
     }
 }
