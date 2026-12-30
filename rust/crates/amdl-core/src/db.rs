@@ -191,6 +191,12 @@ impl Store {
         .flatten()
     }
 
+    pub fn delete_meta(&self, key: &str) -> rusqlite::Result<()> {
+        let conn = self.lock();
+        conn.execute("DELETE FROM meta WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     // ── songs ────────────────────────────────────────────────────────────
 
     fn upsert_song_tx(
@@ -636,5 +642,9 @@ mod tests {
         store.set_meta("last_storefront", "cn").unwrap();
         store.set_meta("last_storefront", "us").unwrap();
         assert_eq!(store.get_meta("last_storefront").as_deref(), Some("us"));
+        store.delete_meta("last_storefront").unwrap();
+        assert!(store.get_meta("last_storefront").is_none());
+        // Deleting a missing key is a no-op.
+        store.delete_meta("last_storefront").unwrap();
     }
 }

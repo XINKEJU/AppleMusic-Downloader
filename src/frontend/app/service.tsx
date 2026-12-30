@@ -444,6 +444,9 @@ export interface AccountStatus {
   cookies_path?: string;
   reason?: string;
   detail?: string;
+  /// True when the payload came from the persisted snapshot and a background
+  /// revalidation is still running.
+  cached?: boolean;
 }
 
 export async function fetchAccount(): Promise<AccountStatus> {

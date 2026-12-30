@@ -30,6 +30,10 @@ pub const SESSION_COOKIES_FILE: &str = "apple-cookies.txt";
 /// settings updates clear it explicitly. Kept long so page remounts never
 /// stall on re-scraping the developer token.
 const ACCOUNT_TTL: Duration = Duration::from_secs(600);
+/// Verified account payload persisted in SQLite so the signed-in state is
+/// shown immediately after a restart while a background check revalidates it.
+const ACCOUNT_SNAPSHOT_META: &str = "account_status";
+const ACCOUNT_SNAPSHOT_TTL_SECS: i64 = 30 * 24 * 3600;
 const LIBRARY_TTL: Duration = Duration::from_secs(1800);
 /// How long an anonymous/cookie-backed catalog client (developer token) is
 /// reused. Scraping a fresh developer token takes several seconds, so keep it
@@ -65,6 +69,9 @@ pub struct LibraryCache {
 #[derive(Clone, Default)]
 pub struct Caches {
     pub account: Arc<Mutex<Option<(Instant, String, Value)>>>,
+    /// Serializes account checks so concurrent callers (sidebar + library)
+    /// share one developer-token scrape / account-info request.
+    pub account_lock: Arc<tokio::sync::Mutex<()>>,
     pub library: Arc<Mutex<Option<LibraryCache>>>,
     /// Serializes full library fetches so concurrent callers do not hammer AMP.
     pub fetch_lock: Arc<tokio::sync::Mutex<()>>,
@@ -151,6 +158,135 @@ fn declined(status: StatusCode, detail: &str) -> Response {
 
 // ── GET /api/account ────────────────────────────────────────────────────
 
+fn memory_account(state: &AppState, key: &str) -> Option<Value> {
+    let guard = state.caches.account.lock().ok()?;
+    let (ts, cached_key, data) = guard.as_ref()?;
+    if cached_key == key && ts.elapsed() < ACCOUNT_TTL {
+        Some(data.clone())
+    } else {
+        None
+    }
+}
+
+/// Decode a persisted account snapshot, accepting it only for the same
+/// cookies file, within the snapshot TTL, and only positive (signed-in)
+/// payloads. Returns the payload with `cached: true` so the frontend knows a
+/// background revalidation is still in flight.
+fn decode_account_snapshot(raw: &str, key: &str, now: i64) -> Option<Value> {
+    let snapshot: Value = serde_json::from_str(raw).ok()?;
+    if snapshot.get("cookies_path").and_then(Value::as_str) != Some(key) {
+        return None;
+    }
+    let checked_at = snapshot.get("checked_at").and_then(Value::as_i64)?;
+    let age = now.checked_sub(checked_at)?;
+    if age < 0 || age > ACCOUNT_SNAPSHOT_TTL_SECS {
+        return None;
+    }
+    let mut payload = snapshot.get("payload")?.clone();
+    if payload.get("logged_in").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("cached".into(), json!(true));
+    }
+    Some(payload)
+}
+
+fn encode_account_snapshot(key: &str, payload: &Value, now: i64) -> String {
+    json!({
+        "cookies_path": key,
+        "checked_at": now,
+        "payload": payload,
+    })
+    .to_string()
+}
+
+fn persisted_account(state: &AppState, key: &str) -> Option<Value> {
+    let raw = state.db.get_meta(ACCOUNT_SNAPSHOT_META)?;
+    decode_account_snapshot(&raw, key, now_secs())
+}
+
+fn store_account_snapshot(state: &AppState, key: &str, payload: &Value) {
+    let encoded = encode_account_snapshot(key, payload, now_secs());
+    if let Err(err) = state.db.set_meta(ACCOUNT_SNAPSHOT_META, &encoded) {
+        tracing::warn!(error = %err, "failed to persist account snapshot");
+    }
+}
+
+fn clear_account_snapshot(state: &AppState) {
+    if let Err(err) = state.db.delete_meta(ACCOUNT_SNAPSHOT_META) {
+        tracing::warn!(error = %err, "failed to clear account snapshot");
+    }
+}
+
+fn store_account_memory(state: &AppState, key: &str, payload: Value) {
+    if let Ok(mut guard) = state.caches.account.lock() {
+        *guard = Some((Instant::now(), key.to_string(), payload));
+    }
+}
+
+fn clear_account_memory(state: &AppState, key: &str) {
+    if let Ok(mut guard) = state.caches.account.lock() {
+        let matching = guard
+            .as_ref()
+            .map(|(_, cached_key, _)| cached_key == key)
+            .unwrap_or(false);
+        if matching {
+            *guard = None;
+        }
+    }
+}
+
+/// Validate the cookies file against Apple (slow: developer-token scrape +
+/// account info). Single-flight via `account_lock`; concurrent callers wait
+/// and then reuse the cached result instead of starting a second scrape.
+async fn fetch_account_status(
+    state: &AppState,
+    key: String,
+    path: PathBuf,
+) -> Result<Value, ApiError> {
+    let _guard = state.caches.account_lock.lock().await;
+    if let Some(payload) = memory_account(state, &key) {
+        return Ok(payload);
+    }
+    match AppleMusicApi::create_from_netscape_cookies(&path, None, "zh-CN").await {
+        Ok(api) => {
+            let payload = json!({
+                "logged_in": true,
+                "storefront": api.storefront,
+                "subscription_active": api.active_subscription(),
+                "cookies_path": key,
+            });
+            store_account_memory(state, &key, payload.clone());
+            store_account_snapshot(state, &key, &payload);
+            Ok(payload)
+        }
+        Err(err) => {
+            if is_auth_error(&err) {
+                clear_account_memory(state, &key);
+                clear_account_snapshot(state);
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Best-effort startup warm-up: revalidate the signed-in account in the
+/// background (and populate the snapshot for the next launch) so the UI never
+/// waits on the developer-token scrape.
+pub async fn warm_account(state: &AppState) {
+    let (_raw, Some(path)) = cookies_from_settings() else {
+        return;
+    };
+    let key = path.to_string_lossy().to_string();
+    if memory_account(state, &key).is_some() {
+        return;
+    }
+    if let Err(err) = fetch_account_status(state, key, path).await {
+        tracing::debug!(error = %err, "background account check failed");
+    }
+}
+
 pub async fn account_status(State(state): State<AppState>) -> Response {
     let (raw, path) = cookies_from_settings();
     let Some(path) = path else {
@@ -168,27 +304,27 @@ pub async fn account_status(State(state): State<AppState>) -> Response {
     };
     let key = path.to_string_lossy().to_string();
 
-    if let Ok(guard) = state.caches.account.lock() {
-        if let Some((ts, cached_key, data)) = guard.as_ref() {
-            if *cached_key == key && ts.elapsed() < ACCOUNT_TTL {
-                return Json(data.clone()).into_response();
-            }
-        }
+    if let Some(payload) = memory_account(&state, &key) {
+        return Json(payload).into_response();
     }
 
-    match AppleMusicApi::create_from_netscape_cookies(&path, None, "zh-CN").await {
-        Ok(api) => {
-            let payload = json!({
-                "logged_in": true,
-                "storefront": api.storefront,
-                "subscription_active": api.active_subscription(),
-                "cookies_path": key,
-            });
-            if let Ok(mut guard) = state.caches.account.lock() {
-                *guard = Some((Instant::now(), key, payload.clone()));
+    // Persisted answer from a previous launch: show it immediately and
+    // revalidate in the background. If validation fails with an auth error the
+    // snapshot is cleared and the frontend's follow-up fetch sees logged_out.
+    if let Some(payload) = persisted_account(&state, &key) {
+        let warm = state.clone();
+        let warm_key = key.clone();
+        let warm_path = path.clone();
+        tokio::spawn(async move {
+            if let Err(err) = fetch_account_status(&warm, warm_key, warm_path).await {
+                tracing::debug!(error = %err, "account revalidation failed");
             }
-            Json(payload).into_response()
-        }
+        });
+        return Json(payload).into_response();
+    }
+
+    match fetch_account_status(&state, key.clone(), path).await {
+        Ok(payload) => Json(payload).into_response(),
         Err(err) => Json(json!({
             "logged_in": false,
             "reason": "invalid_cookies",
@@ -203,6 +339,7 @@ pub async fn account_status(State(state): State<AppState>) -> Response {
 
 pub async fn logout(State(state): State<AppState>) -> Json<Value> {
     clear_session(&state.caches);
+    clear_account_snapshot(&state);
     if let Err(err) = state.db.clear_library() {
         tracing::warn!(error = %err, "failed to clear persisted library snapshot");
     }
@@ -903,6 +1040,44 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
         let body = body_json(resp).await;
         assert_eq!(body["logged_in"], json!(false));
+    }
+
+    #[test]
+    fn account_snapshot_only_serves_fresh_matching_signed_in_payload() {
+        let payload = json!({
+            "logged_in": true,
+            "storefront": "cn",
+            "subscription_active": true,
+            "cookies_path": "/tmp/cookies.txt",
+        });
+        let raw = encode_account_snapshot("/tmp/cookies.txt", &payload, 1_000);
+        let decoded = decode_account_snapshot(&raw, "/tmp/cookies.txt", 1_100).unwrap();
+        assert_eq!(decoded["logged_in"], json!(true));
+        assert_eq!(decoded["storefront"], json!("cn"));
+        assert_eq!(decoded["subscription_active"], json!(true));
+        assert_eq!(decoded["cached"], json!(true));
+
+        // Different cookies file, expired snapshot, malformed JSON and
+        // future-dated snapshots are all rejected.
+        assert!(decode_account_snapshot(&raw, "/tmp/other.txt", 1_100).is_none());
+        assert!(decode_account_snapshot(
+            &raw,
+            "/tmp/cookies.txt",
+            1_000 + ACCOUNT_SNAPSHOT_TTL_SECS + 1
+        )
+        .is_none());
+        assert!(decode_account_snapshot("not json", "/tmp/cookies.txt", 1_100).is_none());
+        assert!(decode_account_snapshot(
+            &encode_account_snapshot("/tmp/cookies.txt", &payload, 2_000),
+            "/tmp/cookies.txt",
+            1_500
+        )
+        .is_none());
+
+        // Negative results are never replayed from disk.
+        let logged_out = json!({"logged_in": false, "reason": "invalid_cookies"});
+        let raw = encode_account_snapshot("/tmp/cookies.txt", &logged_out, 1_000);
+        assert!(decode_account_snapshot(&raw, "/tmp/cookies.txt", 1_100).is_none());
     }
 
     #[tokio::test]

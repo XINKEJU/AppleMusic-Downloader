@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import {
@@ -71,6 +71,7 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
   const toast = useToast();
   const [showModal, setShowModal] = useState(false);
   const [account, setAccount] = useState<AccountStatus | null>(null);
+  const accountRetryRef = useRef(0);
 
   const refreshAccount = useCallback(() => {
     fetchAccount().then(setAccount).catch(() => {});
@@ -84,6 +85,21 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
     window.addEventListener(ACCOUNT_CHANGED_EVENT, onChange);
     return () => window.removeEventListener(ACCOUNT_CHANGED_EVENT, onChange);
   }, [check, checkBackend, refreshAccount]);
+
+  // A persisted snapshot is shown immediately; poll briefly until the
+  // background validation returns a definitive (non-cached) result.
+  useEffect(() => {
+    if (account && !account.cached) {
+      accountRetryRef.current = 0;
+      return;
+    }
+    if (!account?.logged_in || !account.cached || accountRetryRef.current >= 4) return;
+    const timer = window.setTimeout(() => {
+      accountRetryRef.current += 1;
+      refreshAccount();
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [account, refreshAccount]);
 
   const handleVersionClick = async () => {
     if (updateInfo?.has_update) {
@@ -100,6 +116,7 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
   };
 
   const loggedIn = !!account?.logged_in;
+  const accountChecking = account === null;
 
   return (
     <>
@@ -198,7 +215,13 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
           <button
             className="account-chip"
             onClick={() => onNavigate("library")}
-            title={loggedIn ? t("account.logged_in") : t("account.not_logged_in")}
+            title={
+              accountChecking
+                ? t("account.checking")
+                : loggedIn
+                  ? t("account.logged_in")
+                  : t("account.not_logged_in")
+            }
           >
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -209,9 +232,11 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
             />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[11px] font-medium" style={{ color: loggedIn ? "var(--text-body)" : "var(--text-dim)" }}>
-                {loggedIn
-                  ? `Apple ID · ${storefrontName(account?.storefront, locale)}`
-                  : t("account.not_logged_in")}
+                {accountChecking
+                  ? t("account.checking")
+                  : loggedIn
+                    ? `Apple ID · ${storefrontName(account?.storefront, locale)}`
+                    : t("account.not_logged_in")}
               </span>
             </span>
             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-muted)", flexShrink: 0 }}>

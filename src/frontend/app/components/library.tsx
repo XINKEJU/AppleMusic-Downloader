@@ -261,6 +261,23 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     return () => window.removeEventListener(ACCOUNT_CHANGED_EVENT, onChange);
   }, [refreshAccount]);
 
+  // Persisted account snapshots render instantly; poll briefly until the
+  // background revalidation returns a definitive (non-cached) answer so an
+  // expired session still lands on the sign-in panel.
+  const accountRetryRef = useRef(0);
+  useEffect(() => {
+    if (account && !account.cached) {
+      accountRetryRef.current = 0;
+      return;
+    }
+    if (!account?.logged_in || !account.cached || accountRetryRef.current >= 4) return;
+    const timer = window.setTimeout(() => {
+      accountRetryRef.current += 1;
+      refreshAccount();
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [account, refreshAccount]);
+
   // Recent catalog searches live in SQLite; refresh whenever the tab opens or
   // a new first page is recorded.
   const loadCatalogHistory = useCallback(async () => {

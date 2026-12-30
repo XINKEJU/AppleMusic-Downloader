@@ -214,6 +214,8 @@ pub async fn serve_listener(
     deps::ensure_dependencies_async();
     {
         let warm = state.clone();
+        tokio::spawn(async move { library::warm_account(&warm).await; });
+        let warm = state.clone();
         tokio::spawn(async move { library::warm_catalog_api(&warm).await; });
     }
     let app = build_router(state);
@@ -260,6 +262,8 @@ async fn save_settings(State(state): State<AppState>, Json(payload): Json<Value>
             state.caches.clear();
             // Re-warm the catalog client in the background so the next
             // search/lyrics call does not pay the developer-token scrape.
+            let warm = state.clone();
+            tokio::spawn(async move { library::warm_account(&warm).await; });
             let warm = state.clone();
             tokio::spawn(async move { library::warm_catalog_api(&warm).await; });
             Json(json!({"status": "ok"})).into_response()
