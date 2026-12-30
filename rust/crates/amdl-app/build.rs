@@ -11,6 +11,11 @@ fn main() {
                 "pick_save_path",
                 "apple_login",
                 "apple_logout",
+                "open_output_folder",
+                "reveal_path",
+                "pick_import_file",
+                "write_text_file",
+                "set_menu_locale",
             ]),
         ),
     )

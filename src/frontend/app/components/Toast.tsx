@@ -13,17 +13,23 @@ import {
 
 export type ToastType = "success" | "error" | "info";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface ToastItem {
   id: number;
   type: ToastType;
   message: string;
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
-  show: (message: string, type?: ToastType) => void;
-  success: (message: string) => void;
-  error: (message: string) => void;
-  info: (message: string) => void;
+  show: (message: string, type?: ToastType, action?: ToastAction) => void;
+  success: (message: string, action?: ToastAction) => void;
+  error: (message: string, action?: ToastAction) => void;
+  info: (message: string, action?: ToastAction) => void;
 }
 
 // ── Context ──────────────────────────────────────────────────
@@ -47,19 +53,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const show = useCallback(
-    (message: string, type: ToastType = "info") => {
+    (message: string, type: ToastType = "info", action?: ToastAction) => {
       const id = ++counterRef.current;
-      setToasts((prev) => [...prev, { id, type, message }]);
-      setTimeout(() => dismiss(id), 3500);
+      setToasts((prev) => [...prev, { id, type, message, action }]);
+      // Actionable toasts stay a little longer so the button is easy to hit.
+      setTimeout(() => dismiss(id), action ? 6500 : 3500);
     },
     [dismiss]
   );
 
   const value: ToastContextValue = {
     show,
-    success: useCallback((m) => show(m, "success"), [show]),
-    error: useCallback((m) => show(m, "error"), [show]),
-    info: useCallback((m) => show(m, "info"), [show]),
+    success: useCallback((m, action) => show(m, "success", action), [show]),
+    error: useCallback((m, action) => show(m, "error", action), [show]),
+    info: useCallback((m, action) => show(m, "info", action), [show]),
   };
 
   return (
@@ -111,6 +118,18 @@ function ToastBubble({
         {ICONS[item.type]}
       </span>
       <span className="toast-msg">{item.message}</span>
+      {item.action && (
+        <button
+          type="button"
+          className="toast-action"
+          onClick={() => {
+            item.action?.onClick();
+            onDismiss(item.id);
+          }}
+        >
+          {item.action.label}
+        </button>
+      )}
       <button
         className="toast-close"
         aria-label="Dismiss"

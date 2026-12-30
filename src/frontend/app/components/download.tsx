@@ -13,6 +13,18 @@ import {
   classifyLoginError,
   ACCOUNT_CHANGED_EVENT,
 } from "../service";
+import {
+  extractAppleMusicLinks,
+  mergeLinkText,
+  pickImportFile,
+  saveLinkFile,
+  splitLinkLines,
+  useFolderActions,
+  IMPORT_NOTICE_KEY,
+  IMPORT_URLS_EVENT,
+  PENDING_URLS_KEY,
+} from "../desktop";
+import { ChevronDownIcon, ExportIcon, FolderIcon, ImportIcon } from "./icons";
 import { useI18n } from "../i18n";
 import { useToast } from "./Toast";
 
@@ -41,29 +53,96 @@ declare global {
 export default function Download({ onNavigate }: { onNavigate?: (id: string) => void }) {
   const { t, locale } = useI18n();
   const toast = useToast();
+  const { openFolder, revealFile } = useFolderActions();
   const submitTask = useSubmitTask();
   const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [loggingIn, setLoggingIn] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [exportingLinks, setExportingLinks] = useState<"m3u8" | "txt" | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const loadedRef = useRef(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const exportWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
 
-    // 恢复上次的 url 输入
-    const savedUrls = sessionStorage.getItem("amdl_pending_urls") || "";
+    // 恢复上次的 url 输入（可能已被菜单导入更新）
+    const savedUrls = sessionStorage.getItem(PENDING_URLS_KEY) || "";
 
     fetch(apiUrl("/api/settings"))
       .then((r) => r.json())
       .then((data) => {
+        let currentUrls = savedUrls;
+        try {
+          currentUrls = sessionStorage.getItem(PENDING_URLS_KEY) ?? savedUrls;
+        } catch {
+          /* ignore */
+        }
         setForm(() => ({
           ...DEFAULT_FORM,
           ...(data && Object.keys(data).length > 0 ? data : {}),
-          urls: savedUrls,
+          urls: currentUrls,
         }));
       })
       .catch(() => {})
       .finally(() => { loadedRef.current = true; });
   }, []);
+
+  // 菜单栏「导入链接…」在本页已挂载时直接通过事件更新；跨页导入则留下一条提示
+  useEffect(() => {
+    const onImport = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string }>).detail;
+      if (detail && typeof detail.text === "string") {
+        try {
+          sessionStorage.setItem(PENDING_URLS_KEY, detail.text);
+        } catch {
+          /* ignore */
+        }
+        setForm((prev) => ({ ...prev, urls: detail.text ?? "" }));
+      }
+    };
+    window.addEventListener(IMPORT_URLS_EVENT, onImport);
+    return () => window.removeEventListener(IMPORT_URLS_EVENT, onImport);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = sessionStorage.getItem(IMPORT_NOTICE_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(IMPORT_NOTICE_KEY);
+      const notice = JSON.parse(raw) as { added?: number; found?: number };
+      const added = Number(notice.added) || 0;
+      const found = Number(notice.found) || 0;
+      if (added > 0) {
+        toast.success(t("download.import_done", { count: added }));
+      } else {
+        toast.info(t("download.import_none_new", { count: Math.max(found, 0) }));
+      }
+    } catch {
+      /* ignore malformed notice */
+    }
+  }, [t, toast]);
+
+  // 关闭导出菜单：点击外部或按 Esc
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (exportWrapRef.current && !exportWrapRef.current.contains(event.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setExportMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [exportMenuOpen]);
 
   // 账号在其他页面登录/退出后同步 cookies 路径
   useEffect(() => {
@@ -170,6 +249,78 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
     }
   };
 
+  const applyImportedText = (content: string) => {
+    const links = extractAppleMusicLinks(content);
+    if (links.length === 0) {
+      toast.error(t("download.import_empty"));
+      return;
+    }
+    const merged = mergeLinkText(form.urls, links);
+    if (merged.added === 0) {
+      toast.info(t("download.import_none_new", { count: links.length }));
+      return;
+    }
+    set("urls", merged.text);
+    toast.success(t("download.import_done", { count: merged.added }));
+  };
+
+  const handleImportLinks = async () => {
+    if (importing) return;
+    // 浏览器模式退化为隐藏的 file input，保证按钮仍然可用
+    if (!isTauri()) {
+      importInputRef.current?.click();
+      return;
+    }
+    setImporting(true);
+    try {
+      const file = await pickImportFile();
+      if (file) applyImportedText(file.content);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      toast.error(t("download.import_failed", { detail }));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleBrowserFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      applyImportedText(await file.text());
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      toast.error(t("download.import_failed", { detail }));
+    }
+  };
+
+  const handleExportLinks = async (kind: "m3u8" | "txt") => {
+    setExportMenuOpen(false);
+    const links = splitLinkLines(form.urls);
+    if (links.length === 0) {
+      toast.error(t("download.export_empty"));
+      return;
+    }
+    setExportingLinks(kind);
+    try {
+      const saved = await saveLinkFile(kind, links);
+      if (!saved) return; // 用户取消保存
+      const message = t("download.export_done", { count: links.length, path: saved.path });
+      if (saved.browser) {
+        toast.success(message);
+      } else {
+        toast.success(message, {
+          label: t("common.reveal_file"),
+          onClick: () => { void revealFile(saved.path); },
+        });
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      toast.error(t("download.export_failed", { detail }));
+    } finally {
+      setExportingLinks(null);
+    }
+  };
+
   return (
     <div className="content-surface">
       <div className="page-wrap is-narrow">
@@ -185,6 +336,17 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
             <div className="eyebrow mb-1.5">Apple Music</div>
             <h1 className="hero-title">{t("download.new_title")}</h1>
             <p className="hero-sub">{t("download.new_subtitle")}</p>
+          </div>
+          <div className="hero-side">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => { void openFolder(form.output_path); }}
+              title={form.output_path || t("common.open_folder")}
+            >
+              <FolderIcon size={14} />
+              {t("common.open_folder")}
+            </button>
           </div>
         </section>
 
@@ -209,7 +371,65 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
                 placeholder={t("download.url.placeholder")}
               />
               <div className="dl-hint">
-                <span>{locale === "zh" ? "支持歌曲 / 专辑 / 歌单 / 音乐视频" : "Song / Album / Playlist / Music Video"}</span>
+                <span>{t("download.hint_types")}</span>
+              </div>
+              <div className="dl-actions">
+                <button
+                  type="button"
+                  className="btn-sm"
+                  onClick={handleImportLinks}
+                  disabled={importing}
+                  title={t("download.import_links_hint")}
+                >
+                  <ImportIcon />
+                  {importing ? "…" : t("download.import_links")}
+                </button>
+                <div className="menu-wrap dl-action-wrap" ref={exportWrapRef}>
+                  <button
+                    type="button"
+                    className={`btn-sm${exportMenuOpen ? " is-open" : ""}`}
+                    onClick={() => setExportMenuOpen((open) => !open)}
+                    disabled={exportingLinks !== null}
+                    aria-haspopup="menu"
+                    aria-expanded={exportMenuOpen}
+                    title={t("download.export_links_hint")}
+                  >
+                    <ExportIcon />
+                    {exportingLinks ? "…" : t("download.export_links")}
+                    <ChevronDownIcon />
+                  </button>
+                  {exportMenuOpen && (
+                    <div className="menu-pop" role="menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="menu-item"
+                        onClick={() => { void handleExportLinks("m3u8"); }}
+                      >
+                        {t("download.export_as_m3u8")}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="menu-item"
+                        onClick={() => { void handleExportLinks("txt"); }}
+                      >
+                        {t("download.export_as_txt")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".txt,.csv,.m3u8,.m3u,text/plain,text/csv"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    void handleBrowserFile(file);
+                  }}
+                />
               </div>
             </section>
 
@@ -290,6 +510,15 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
                     />
                     <button className="btn-sm shrink-0" onClick={browseOutput}>
                       {t("download.output.browse")}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn shrink-0"
+                      onClick={() => { void openFolder(form.output_path); }}
+                      title={t("common.open_folder")}
+                      aria-label={t("common.open_folder")}
+                    >
+                      <FolderIcon size={15} />
                     </button>
                   </div>
                 </div>

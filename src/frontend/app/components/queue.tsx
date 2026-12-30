@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useTasks, useCancelTask, useTaskLogs, useItemProgress, type ItemProgress } from "../service";
 import { useI18n } from "../i18n";
 import type { TaskInfo } from "../service";
+import { useFolderActions } from "../desktop";
+import { FolderIcon } from "./icons";
 
 function statusIcon(status: string) {
   if (status === "running") {
@@ -60,6 +62,7 @@ function statusBadgeClass(status: string): string {
 
 export default function Queue() {
   const { t } = useI18n();
+  const { openFolder } = useFolderActions();
   const { tasks, refresh } = useTasks();
   const cancelTask = useCancelTask(refresh);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -99,6 +102,15 @@ export default function Queue() {
             </p>
           </div>
           <div className="hero-side">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => { void openFolder(); }}
+              title={t("common.open_folder")}
+            >
+              <FolderIcon size={14} />
+              {t("common.open_folder")}
+            </button>
             <div className="flex items-center gap-2.5">
               <span className="text-[12.5px]" style={{ color: "var(--text-dim)" }}>
                 {t("queue.auto")}
@@ -200,6 +212,7 @@ function TaskRow({
   onCancel: () => void;
 }) {
   const { t } = useI18n();
+  const { openFolder } = useFolderActions();
   const [copied, setCopied] = useState(false);
   const progress = task.progress as Record<string, number>;
   const { completed = 0, total = 0, percent } = progress;
@@ -287,7 +300,17 @@ function TaskRow({
           >
             {t("queue.cancel")}
           </button>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); void openFolder(task.output_path || undefined); }}
+            className="task-open"
+            title={task.output_path || t("common.open_folder")}
+          >
+            <FolderIcon size={12} />
+            {t("queue.open_folder")}
+          </button>
+        )}
 
         <svg
           width="13" height="13" viewBox="0 0 24 24"

@@ -26,6 +26,8 @@ import {
   type FormState,
   type LibrarySong,
 } from "../service";
+import { useFolderActions } from "../desktop";
+import { ExportIcon } from "./icons";
 
 type SortKey = "default" | "title" | "artist" | "album" | "duration";
 type SortDir = "asc" | "desc";
@@ -193,6 +195,7 @@ const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : use
 export default function Library({ onNavigate }: { onNavigate?: (id: string) => void }) {
   const { t, locale } = useI18n();
   const toast = useToast();
+  const { revealFile } = useFolderActions();
   const submitTask = useSubmitTask();
   const player = usePlayer();
 
@@ -642,7 +645,10 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
         });
         if (!target) return;
         const res = await exportLibrary(format, target, ids);
-        toast.success(t("library.export_done", { count: res.count, path: res.path }));
+        toast.success(t("library.export_done", { count: res.count, path: res.path }), {
+          label: t("common.reveal_file"),
+          onClick: () => { void revealFile(res.path); },
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         toast.error(t("library.export_failed", { detail: msg }));
@@ -650,7 +656,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
         setExporting(null);
       }
     },
-    [t, toast],
+    [revealFile, t, toast],
   );
 
   const errorText = (code: string | null) => {
@@ -1060,7 +1066,8 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
                       disabled={exporting !== null || songs.length === 0}
                       title={someSelected ? t("library.export_selected") : t("library.export_all")}
                     >
-                      {exporting === "csv" ? "…" : "CSV"}
+                      <ExportIcon />
+                      {exporting === "csv" ? "…" : t("library.export_csv")}
                     </button>
                     <button
                       className="btn-sm"
@@ -1068,7 +1075,8 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
                       disabled={exporting !== null || songs.length === 0}
                       title={someSelected ? t("library.export_selected") : t("library.export_all")}
                     >
-                      {exporting === "m3u8" ? "…" : "M3U8"}
+                      <ExportIcon />
+                      {exporting === "m3u8" ? "…" : t("library.export_m3u8")}
                     </button>
                   </>
                 )}

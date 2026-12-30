@@ -271,3 +271,34 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
   - `npm run build`（Next 16 静态导出）通过；`cargo test --workspace` 通过（core 152 / 10 ignored、mux 17、server 23、app 23 等，0 failed）。
   - 无头 Chrome（CDP，1440×900）检查浅色/深色、中/英文、已登录/未登出全页面（资料库、曲库搜索、下载、队列、设置、安装指南、播放器、歌词抽屉）：控制台零异常、无横向溢出；重新载入多次无 hydration 报错。
   - 重新 `tauri build` 并用 `ditto` 覆盖安装 `/Applications/Apple Music Downloader.app`。
+
+## 15. 下载物可达性与 macOS 桌面特性（同日第七轮）
+
+- **问题**：默认输出目录 `./Apple Music` 相对数据目录（`~/Library/Application Support/AppleMusicDownloader/Apple Music`）解析，从 Finder 启动后很难找到产物；链接只能手工粘贴，无法从文件导入或导出清单；macOS 原生菜单栏缺失、WKWebView 内 ⌘C/⌘V 不生效、标题栏不是 Apple Music 风格；任务提交时记录的 `output_path` 未随 `/api/tasks` 返回。
+- **核心层**（`rust/crates/amdl-core/src/task.rs`）：`TaskInfo` / `TaskState` 新增 `output_path: String`（提交时从 `DownloadOptions.output_path` 复制，`to_info` 透传，删除任务前一直保留）。
+- **桌面壳新增命令**（`rust/crates/amdl-app/src/lib.rs`、`build.rs` `AppManifest::commands`、`capabilities/default.json` `allow-*`）：
+  - `open_output_folder(path?) -> String`：复用 `resolve_output_dir`（空 → settings `output_path`、默认 `./Apple Music`；`~` 展开；相对路径锚定 `data_dir()`，与 `paths::resolve_writable_dir` 语义一致）→ `create_dir_all` → macOS `open` / Windows `explorer` / 其他 Unix `xdg-open`，返回解析后的绝对路径供 UI 提示。
+  - `reveal_path(path) -> String`：目录直接打开；文件 macOS `open -R` 选中、Windows `explorer /select,`、Linux 打开父目录；路径已不存在时回退打开最近的已存在父目录。
+  - `pick_import_file() -> Option<{path, content}>`：原生文件选择器过滤 `txt/csv/m3u8/m3u`，8 MB 上限，去 UTF-8 BOM、lossy 解码；`write_text_file(path, content) -> String`：空路径报错、自动建父目录、写入并返回路径；`set_menu_locale(locale)`：按语言重建菜单并 `app.set_menu`。
+- **原生菜单栏**（`build_app_menu` / `menu_labels` / `menu_action` / `dispatch_menu_event`）：
+  - 菜单：应用（About、设置… `⌘,`、Services、Hide/Hide Others/Show All、Quit）、文件（新建下载 `⌘N`、导入链接… `⌘I`、打开下载文件夹 `⇧⌘O`）、编辑（Undo/Redo/Cut/Copy/Paste/Select All —— macOS 文本输入必需）、显示（资料库 `⌘1`、新建下载 `⌘2`、下载队列 `⌘3`、设置 `⌘4`、切换浅色/深色外观 `⇧⌘T`、全屏）、播放（播放/暂停 `⇧⌘P`、上一首 `⌥⌘←`、下一首 `⌥⌘→`、显示/隐藏歌词 `⇧⌘L`；⌘←/→ 被 macOS 文本光标保留故改用 Option+Cmd+方向键）、窗口（Minimize/Zoom/Close/Bring All to Front）、帮助（依赖安装指南）。
+  - 中/英两套标签，启动时读 `settings.language` 构建；同一动作在多处出现时用不同菜单 ID（`settings_app` / `download_view` / `settings_view`），`menu_action` 统一映射到 `open_downloads/new_download/import_urls/library/queue/settings/play_pause/previous/next/toggle_lyrics/toggle_theme/install_guide`。
+  - 事件派发：`on_menu_event(dispatch_menu_event)` 取 `event.id().0` → `window.eval("window.dispatchEvent(new CustomEvent('amdl-menu', { detail: \"<action>\" }))")`，失败仅 `tracing::warn!`。
+- **叠加式标题栏（仅 macOS）**：`WebviewWindowBuilder` 增加 `title_bar_style(TitleBarStyle::Overlay)` + `hidden_title(true)`（`traffic_light_position` 需要 decorations，与 Overlay 冲突未使用）；加 `core:window:allow-start-dragging`；页面在 Tauri + Mac 环境下首屏前由 `layout.tsx` 内联脚本给 `<html>` 加 `is-tauri-macos`（同在 Tauri 内加 `is-tauri`），CSS 为 `.sidebar-brand` 预留 42 px 顶部空间并把 `.page-wrap` 顶部内边距调到 30 px；`.sidebar-brand` 设 `data-tauri-drag-region="deep"`（Tauri drag.js 对按钮等交互元素自动放行），不再依赖对 WKWebView 无效的 `-webkit-app-region: drag`。
+- **前端桌面桥接**：
+  - 新增 `src/frontend/app/desktop.ts`：Tauri 命令封装（`openOutputFolder`、`revealPath`、`pickImportFile`、`pickSavePath`、`writeTextFile`、`setMenuLocale`）；纯函数 `extractAppleMusicLinks`（逐行扫描、跳过 `#EXTM3U/#EXTINF` 等注释行、支持 CSV 引号/裸域名 `music.apple.com/...`、剥离尾部标点、协议小写化、去重保序）、`mergeLinkText`、`linksToM3u8`/`linksToText`；`saveLinkFile`（桌面走原生保存对话框 + `write_text_file`，浏览器回退 Blob 下载）；`useFolderActions`（统一 Toast 反馈：`已打开：{path}` / `在访达中显示` / 桌面限定提示）；`navigateTo` 派发 `amdl-navigate`。
+  - 新增 `DesktopBridge.tsx`（挂在 `PlayerProvider` 内、`page.tsx` 传入当前页）：监听 `amdl-menu` → 打开文件夹、导航（`amdl-navigate`）、播放器 `toggle/prev/next/setLyricsOpen`、主题 `toggle`、`import_urls` 选文件 → 解析 → 合并到 `sessionStorage.amdl_pending_urls`；若当前已在下载页则派发 `amdl-import-urls` 即时回填，否则写 `amdl_import_notice` 并跳转下载页由页面挂载后提示；`locale` 变化时调用 `set_menu_locale`。`page.tsx` 监听 `amdl-navigate` 切换 `active`。
+- **界面落地**：
+  - 下载页：hero 右侧「打开下载文件夹」；链接卡片头部标题 + 计数徽标，下方「支持歌曲 / 专辑 / 歌单 / 音乐视频」提示与两枚等宽按钮「导入链接」「导出链接 ▾」（下拉：导出为 M3U8 播放列表 / 导出为文本文件 (.txt)，点击外部或 Esc 关闭）；输出目录行新增文件夹图标按钮（打开表单当前目录）；非 Tauri 环境下导入回退到隐藏 `<input type=file>`，导出回退 Blob 下载。
+  - 队列页：hero 新增「打开下载文件夹」；已完成/失败/已取消任务卡右侧新增「打开文件夹」（传 `task.output_path`，tooltip 显示原始输出目录）。
+  - 设置页：高级设置「输出目录」行在「浏览」旁新增文件夹图标按钮。
+  - 侧边栏：底部账号芯片下方新增「打开下载文件夹」。
+  - 资料库：导出按钮改为带图标的「导出 CSV / 导出 M3U8」；`Toast` 组件扩展 `ToastAction`（`success/error/info` 第二参数，动作 Toast 停留 6.5 s），资料库导出成功与下载页导出成功均可一键「在访达中显示」。
+  - i18n 新增中英键：`common.open_folder/open_folder_short/opened_folder/open_folder_failed/reveal_file/revealed/reveal_failed/desktop_only`、`download.import_links/import_links_hint/export_links/export_links_hint/export_as_m3u8/export_as_txt/import_empty/import_done/import_none_new/import_failed/export_empty/export_done/export_failed/hint_types`、`queue.open_folder`。
+- **940 宽度排版联动修复**：`.page-wrap` 小屏断点 900 → 980（22 px 边距）；下载网格列比 1.12/0.88 → 1.05/0.95；链接卡按钮移出头部后「Apple Music 链接 / Account & Output」不再换行；`.dl-card-head` 允许换行并右对齐按钮；`.dl-card { overflow: visible }` 防止导出下拉被 `.panel` 裁剪；`.dl-card select.input` 12.5 px + 26 px 右内边距，使「LRC (Standard)」完整显示。
+- **验证**：
+  - `cargo test -p amdl-app -p amdl-core --lib`：amdl-app 9 passed（新增 `output_dir_resolution_handles_relative_absolute_and_defaults`、`menu_labels_are_localized_and_actions_are_mapped`、`write_text_file_creates_parent_and_writes_content`），amdl-core 152 passed / 10 ignored，0 failed；`cargo clippy -p amdl-app --all-targets` 本 crate 零告警。
+  - `npm run build` 通过；无头 Chrome（CDP，940×660 / 1440×900 / 760×540，亮/暗、中/英）29 项断言全过：导入混合 CSV/M3U8 文本（3 条去重后链接，忽略 `#` 注释、裸域名补 `https://`、CSV 引号剥离，二次导入提示 `No new links (3 already in the list)`）、导出 M3U8 文件内容校验、下拉菜单不越界且点击外部关闭、`amdl-menu` 事件驱动主题切换与队列/设置/安装指南/下载页导航、各页无横向溢出、控制台零异常；无 Tauri 环境点击打开文件夹显示桌面限定提示。
+  - 用伪造 token 提交任务验证 `/api/tasks` 返回 `output_path: "./Apple Music"`，队列 failed 卡片显示「Open Folder」且不溢出；设置高级区输出目录行出现文件夹图标按钮。
+  - 重新 `tauri build`，退出旧进程后 `ditto` 覆盖安装 `/Applications/Apple Music Downloader.app` 并启动冒烟（进程存活、菜单构建无报错）。
+- **未闭环 / 取舍**：原生菜单点击、Finder 打开与标题栏拖拽只能在真实 macOS 应用里手动体验（无头浏览器仅验证前端桥接与提示）；任务完成时未额外推送可操作 Toast（仅任务卡按钮）；`toggle_lyrics` 在无歌词曲目时静默忽略；打开下载文件夹传入的是当前表单的 `output_path`（若为相对路径由壳按 `data_dir()` 解析）。

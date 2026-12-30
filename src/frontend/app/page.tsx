@@ -7,14 +7,21 @@ import Library from "./components/library";
 import Queue from "./components/queue";
 import Settings from "./components/settings";
 import HowToInstallDependencies from "./components/howToInstallDependencies";
+import DesktopBridge from "./components/DesktopBridge";
 import { PlayerBar, PlayerProvider } from "./player";
+import { NAVIGATE_EVENT, type DesktopPage } from "./desktop";
 
 type PageId = "download" | "library" | "queue" | "settings" | "how-to-install";
 const PERSISTED_PAGES = ["download", "library", "queue", "settings"] as const;
+const ALL_PAGES: readonly PageId[] = ["download", "library", "queue", "settings", "how-to-install"];
 const PAGE_KEY = "amdl_page_v1";
 
 function isPersistedPage(value: string | null): value is (typeof PERSISTED_PAGES)[number] {
   return !!value && (PERSISTED_PAGES as readonly string[]).includes(value);
+}
+
+function isPageId(value: unknown): value is PageId {
+  return typeof value === "string" && (ALL_PAGES as readonly string[]).includes(value);
 }
 
 export default function Page() {
@@ -39,6 +46,16 @@ export default function Page() {
     setReady(true);
   }, []);
 
+  // Native menu items (⌘1…⌘4, 新建下载, 依赖安装指南…) request navigation here.
+  useEffect(() => {
+    const onNavigate = (event: Event) => {
+      const detail = (event as CustomEvent<DesktopPage>).detail;
+      if (isPageId(detail)) setActive(detail);
+    };
+    window.addEventListener(NAVIGATE_EVENT, onNavigate);
+    return () => window.removeEventListener(NAVIGATE_EVENT, onNavigate);
+  }, []);
+
   useEffect(() => {
     if (!ready) return;
     if (!isPersistedPage(active)) return;
@@ -51,6 +68,7 @@ export default function Page() {
 
   return (
     <PlayerProvider>
+      <DesktopBridge active={active} />
       <div className="am-shell">
         {active === "how-to-install" ? (
           <HowToInstallDependencies onBack={() => setActive("settings")} />

@@ -8,12 +8,18 @@
   },
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
     "dialog:default",
     "allow-pick-cookies-file",
     "allow-pick-wvd-file",
     "allow-pick-output-dir",
     "allow-pick-save-path",
     "allow-apple-login",
-    "allow-apple-logout"
+    "allow-apple-logout",
+    "allow-open-output-folder",
+    "allow-reveal-path",
+    "allow-pick-import-file",
+    "allow-write-text-file",
+    "allow-set-menu-locale"
   ]
 }

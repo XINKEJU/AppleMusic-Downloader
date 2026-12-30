@@ -69,6 +69,8 @@ pub struct TaskInfo {
     pub created_at: String,
     pub updated_at: String,
     pub urls: Vec<String>,
+    /// Raw `output_path` this task was submitted with (relative or absolute).
+    pub output_path: String,
 }
 
 struct TaskState {
@@ -82,6 +84,7 @@ struct TaskState {
     created_at: String,
     updated_at: String,
     urls: Vec<String>,
+    output_path: String,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -102,6 +105,7 @@ impl TaskState {
             created_at: self.created_at.clone(),
             updated_at: self.updated_at.clone(),
             urls: self.urls.clone(),
+            output_path: self.output_path.clone(),
         }
     }
 }
@@ -155,6 +159,7 @@ impl TaskReporter {
             created_at: now.clone(),
             updated_at: now,
             urls: Vec::new(),
+            output_path: String::new(),
             cancelled: Arc::new(AtomicBool::new(false)),
         };
         TaskReporter {
@@ -314,6 +319,7 @@ impl TaskManager {
                 created_at: now.clone(),
                 updated_at: now,
                 urls: options.urls.clone(),
+                output_path: options.output_path.clone(),
                 cancelled: Arc::new(AtomicBool::new(false)),
             }),
             tx,

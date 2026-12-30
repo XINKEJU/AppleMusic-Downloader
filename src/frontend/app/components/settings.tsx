@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { DEFAULT_FORM, apiUrl, pickNativePath } from "../service";
 import { useI18n } from "../i18n";
 import type { FormState, DependencyCheckItem, DependencyCheckResponse } from "../service";
+import { useFolderActions } from "../desktop";
+import { FolderIcon } from "./icons";
 
 function loadSettings(): FormState {
   if (typeof window === "undefined") return DEFAULT_FORM;
@@ -28,6 +30,7 @@ interface DepDownloadStatus {
 
 export default function Settings({ onNavigate }: { onNavigate?: (id: string) => void }) {
   const { t, locale } = useI18n();
+  const { openFolder } = useFolderActions();
   const [form, setForm] = useState<FormState>(loadSettings);
   const [loaded, setLoaded] = useState(false);
   const [deps, setDeps] = useState<DependencyCheckItem[]>([]);
@@ -310,6 +313,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               checking={false}
               onCheck={() => {}}
               onBrowse={browseOutput}
+              onOpen={() => { void openFolder(form.output_path); }}
             />
             <DepRow
               label={t("settings.template_folder_album")}
@@ -393,6 +397,7 @@ function DepRow(props: {
   checking: boolean;
   onCheck: () => void;
   onBrowse?: () => void;
+  onOpen?: () => void;
 }) {
   const { t } = useI18n();
   const found = props.dep?.found;
@@ -434,6 +439,17 @@ function DepRow(props: {
         {props.onBrowse ? (
           <button className="btn-sm shrink-0" onClick={props.onBrowse}>
             {t("settings.browse")}
+          </button>
+        ) : null}
+        {props.onOpen ? (
+          <button
+            type="button"
+            className="icon-btn shrink-0"
+            onClick={props.onOpen}
+            title={t("common.open_folder")}
+            aria-label={t("common.open_folder")}
+          >
+            <FolderIcon size={15} />
           </button>
         ) : null}
       </div>

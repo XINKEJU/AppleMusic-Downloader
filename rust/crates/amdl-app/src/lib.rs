@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
 use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const WINDOW_TITLE: &str = "Apple Music Downloader";
@@ -123,6 +124,479 @@ pub fn start_embedded_server() -> Result<u16, String> {
         }
     });
     Ok(port)
+}
+
+
+// ── Native menu bar ─────────────────────────────────────────────────────
+
+pub const MENU_ACTION_OPEN_DOWNLOADS: &str = "open_downloads";
+pub const MENU_ACTION_NEW_DOWNLOAD: &str = "new_download";
+pub const MENU_ACTION_IMPORT_URLS: &str = "import_urls";
+pub const MENU_ACTION_LIBRARY: &str = "library";
+pub const MENU_ACTION_QUEUE: &str = "queue";
+pub const MENU_ACTION_SETTINGS: &str = "settings";
+pub const MENU_ACTION_PLAY_PAUSE: &str = "play_pause";
+pub const MENU_ACTION_PREVIOUS: &str = "previous";
+pub const MENU_ACTION_NEXT: &str = "next";
+pub const MENU_ACTION_TOGGLE_LYRICS: &str = "toggle_lyrics";
+pub const MENU_ACTION_TOGGLE_THEME: &str = "toggle_theme";
+pub const MENU_ACTION_INSTALL_GUIDE: &str = "install_guide";
+
+/// Localized labels for the custom (non-predefined) menu items. Standard
+/// items such as Copy/Paste/Quit use AppKit's own localized titles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MenuLabels {
+    settings_item: &'static str,
+    file: &'static str,
+    new_download: &'static str,
+    import_urls: &'static str,
+    open_downloads: &'static str,
+    edit: &'static str,
+    view: &'static str,
+    library: &'static str,
+    queue: &'static str,
+    settings: &'static str,
+    toggle_theme: &'static str,
+    playback: &'static str,
+    play_pause: &'static str,
+    previous: &'static str,
+    next: &'static str,
+    toggle_lyrics: &'static str,
+    window: &'static str,
+    help: &'static str,
+    install_guide: &'static str,
+}
+
+fn menu_labels(locale: &str) -> MenuLabels {
+    if locale.trim().to_ascii_lowercase().starts_with("zh") {
+        MenuLabels {
+            settings_item: "设置…",
+            file: "文件",
+            new_download: "新建下载",
+            import_urls: "导入链接…",
+            open_downloads: "打开下载文件夹",
+            edit: "编辑",
+            view: "显示",
+            library: "资料库",
+            queue: "下载队列",
+            settings: "设置",
+            toggle_theme: "切换浅色 / 深色外观",
+            playback: "播放",
+            play_pause: "播放 / 暂停",
+            previous: "上一首",
+            next: "下一首",
+            toggle_lyrics: "显示 / 隐藏歌词",
+            window: "窗口",
+            help: "帮助",
+            install_guide: "依赖安装指南",
+        }
+    } else {
+        MenuLabels {
+            settings_item: "Settings…",
+            file: "File",
+            new_download: "New Download",
+            import_urls: "Import Links…",
+            open_downloads: "Open Downloads Folder",
+            edit: "Edit",
+            view: "View",
+            library: "Library",
+            queue: "Download Queue",
+            settings: "Settings",
+            toggle_theme: "Toggle Light / Dark Appearance",
+            playback: "Playback",
+            play_pause: "Play / Pause",
+            previous: "Previous",
+            next: "Next",
+            toggle_lyrics: "Show / Hide Lyrics",
+            window: "Window",
+            help: "Help",
+            install_guide: "Dependency Install Guide",
+        }
+    }
+}
+
+fn menu_locale_for_language(language: &str) -> &'static str {
+    if language.trim().to_ascii_lowercase().starts_with("zh") {
+        "zh"
+    } else {
+        "en"
+    }
+}
+
+fn menu_action(id: &str) -> Option<&'static str> {
+    match id {
+        MENU_ACTION_OPEN_DOWNLOADS => Some(MENU_ACTION_OPEN_DOWNLOADS),
+        MENU_ACTION_NEW_DOWNLOAD | "download_view" => Some(MENU_ACTION_NEW_DOWNLOAD),
+        MENU_ACTION_IMPORT_URLS => Some(MENU_ACTION_IMPORT_URLS),
+        MENU_ACTION_LIBRARY => Some(MENU_ACTION_LIBRARY),
+        MENU_ACTION_QUEUE => Some(MENU_ACTION_QUEUE),
+        MENU_ACTION_SETTINGS | "settings_view" => Some(MENU_ACTION_SETTINGS),
+        MENU_ACTION_PLAY_PAUSE => Some(MENU_ACTION_PLAY_PAUSE),
+        MENU_ACTION_PREVIOUS => Some(MENU_ACTION_PREVIOUS),
+        MENU_ACTION_NEXT => Some(MENU_ACTION_NEXT),
+        MENU_ACTION_TOGGLE_LYRICS => Some(MENU_ACTION_TOGGLE_LYRICS),
+        MENU_ACTION_TOGGLE_THEME => Some(MENU_ACTION_TOGGLE_THEME),
+        MENU_ACTION_INSTALL_GUIDE => Some(MENU_ACTION_INSTALL_GUIDE),
+        _ => None,
+    }
+}
+
+fn build_app_menu(
+    app: &tauri::AppHandle,
+    locale: &str,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let l = menu_labels(locale);
+
+    let settings_item = MenuItem::with_id(app, "settings_app", l.settings_item, true, Some("CmdOrCtrl+,"))?;
+    let app_menu = SubmenuBuilder::new(app, "Apple Music Downloader")
+        .about(None)
+        .separator()
+        .item(&settings_item)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+
+    let new_download = MenuItem::with_id(app, MENU_ACTION_NEW_DOWNLOAD, l.new_download, true, Some("CmdOrCtrl+N"))?;
+    let import_urls = MenuItem::with_id(app, MENU_ACTION_IMPORT_URLS, l.import_urls, true, Some("CmdOrCtrl+I"))?;
+    let open_downloads = MenuItem::with_id(
+        app,
+        MENU_ACTION_OPEN_DOWNLOADS,
+        l.open_downloads,
+        true,
+        Some("CmdOrCtrl+Shift+O"),
+    )?;
+    let file_menu = SubmenuBuilder::new(app, l.file)
+        .item(&new_download)
+        .item(&import_urls)
+        .separator()
+        .item(&open_downloads)
+        .build()?;
+
+    // Native Edit items are required for Cmd+C / Cmd+V / Cmd+A to work inside
+    // the WKWebView text fields on macOS.
+    let edit_menu = SubmenuBuilder::new(app, l.edit)
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+
+    let library_item = MenuItem::with_id(app, MENU_ACTION_LIBRARY, l.library, true, Some("CmdOrCtrl+1"))?;
+    let download_item = MenuItem::with_id(app, "download_view", l.new_download, true, Some("CmdOrCtrl+2"))?;
+    let queue_item = MenuItem::with_id(app, MENU_ACTION_QUEUE, l.queue, true, Some("CmdOrCtrl+3"))?;
+    let settings_view_item = MenuItem::with_id(app, "settings_view", l.settings, true, Some("CmdOrCtrl+4"))?;
+    let toggle_theme_item = MenuItem::with_id(
+        app,
+        MENU_ACTION_TOGGLE_THEME,
+        l.toggle_theme,
+        true,
+        Some("CmdOrCtrl+Shift+T"),
+    )?;
+    let view_menu = SubmenuBuilder::new(app, l.view)
+        .item(&library_item)
+        .item(&download_item)
+        .item(&queue_item)
+        .item(&settings_view_item)
+        .separator()
+        .item(&toggle_theme_item)
+        .separator()
+        .fullscreen()
+        .build()?;
+
+    let play_pause = MenuItem::with_id(
+        app,
+        MENU_ACTION_PLAY_PAUSE,
+        l.play_pause,
+        true,
+        Some("CmdOrCtrl+Shift+P"),
+    )?;
+    // Cmd+Left/Right are reserved by macOS for moving the caret inside text
+    // fields, so playback navigation uses Option+Cmd+Arrow instead.
+    let previous = MenuItem::with_id(app, MENU_ACTION_PREVIOUS, l.previous, true, Some("CmdOrCtrl+Alt+Left"))?;
+    let next = MenuItem::with_id(app, MENU_ACTION_NEXT, l.next, true, Some("CmdOrCtrl+Alt+Right"))?;
+    let toggle_lyrics = MenuItem::with_id(
+        app,
+        MENU_ACTION_TOGGLE_LYRICS,
+        l.toggle_lyrics,
+        true,
+        Some("CmdOrCtrl+Shift+L"),
+    )?;
+    let playback_menu = SubmenuBuilder::new(app, l.playback)
+        .item(&play_pause)
+        .separator()
+        .item(&previous)
+        .item(&next)
+        .separator()
+        .item(&toggle_lyrics)
+        .build()?;
+
+    let window_menu = SubmenuBuilder::new(app, l.window)
+        .minimize()
+        .maximize()
+        .separator()
+        .close_window()
+        .separator()
+        .bring_all_to_front()
+        .build()?;
+
+    let install_guide = MenuItem::with_id(app, MENU_ACTION_INSTALL_GUIDE, l.install_guide, true, None::<&str>)?;
+    let help_menu = SubmenuBuilder::new(app, l.help).item(&install_guide).build()?;
+
+    MenuBuilder::new(app)
+        .items(&[
+            &app_menu,
+            &file_menu,
+            &edit_menu,
+            &view_menu,
+            &playback_menu,
+            &window_menu,
+            &help_menu,
+        ])
+        .build()
+}
+
+fn dispatch_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
+    let id = event.id().0.as_str();
+    let Some(action) = menu_action(id) else {
+        return;
+    };
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(detail) = serde_json::to_string(action) else {
+        return;
+    };
+    let script = format!(
+        "window.dispatchEvent(new CustomEvent('amdl-menu', {{ detail: {detail} }}));"
+    );
+    if let Err(err) = window.eval(script) {
+        tracing::warn!(error = %err, action, "failed to dispatch native menu action");
+    }
+}
+
+/// Rebuild the native menu bar with labels for `locale` ("zh" or "en").
+#[tauri::command]
+fn set_menu_locale(app: tauri::AppHandle, locale: String) -> Result<(), String> {
+    let menu = build_app_menu(&app, &locale).map_err(|e| e.to_string())?;
+    app.set_menu(menu).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ── Open downloads folder in Finder / Explorer ──────────────────────────
+
+fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            let rest = trimmed[1..].trim_start_matches(['/', '\\']);
+            let mut path = PathBuf::from(home);
+            if !rest.is_empty() {
+                path.push(rest);
+            }
+            return path;
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Pure path resolution for the output directory: `raw` (when given) wins over
+/// `default_raw`; relative paths are anchored to `base` (the app data dir).
+fn resolve_output_dir_with(raw: Option<&str>, default_raw: &str, base: &Path) -> PathBuf {
+    let chosen = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_raw.trim());
+    let cleaned = chosen.trim_start_matches("./").trim();
+    if cleaned.is_empty() {
+        return base.to_path_buf();
+    }
+    let path = expand_tilde(cleaned);
+    if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    }
+}
+
+fn resolve_output_dir(raw: Option<&str>) -> PathBuf {
+    let settings = amdl_core::settings::load();
+    let default_output = settings
+        .get("output_path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("./Apple Music");
+    resolve_output_dir_with(raw, default_output, &amdl_core::paths::data_dir())
+}
+
+fn open_folder_in_file_manager(dir: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("open")
+            .arg(dir)
+            .status()
+            .map_err(|e| format!("failed to launch Finder: {e}"))?;
+        if !status.success() {
+            return Err(format!("open exited with status {status}"));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("failed to launch Explorer: {e}"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("failed to launch xdg-open: {e}"))
+    }
+}
+
+/// Open the downloads folder in the system file manager. When `path` is
+/// omitted the persisted `output_path` setting is used. Returns the resolved
+/// absolute folder path so the UI can tell the user exactly where files are.
+#[tauri::command]
+fn open_output_folder(path: Option<String>) -> Result<String, String> {
+    let dir = resolve_output_dir(path.as_deref());
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("failed to create downloads folder {}: {e}", dir.display()))?;
+    if !dir.is_dir() {
+        return Err(format!("{} is not a folder", dir.display()));
+    }
+    open_folder_in_file_manager(&dir)?;
+    Ok(dir.to_string_lossy().to_string())
+}
+
+/// Reveal a file (or folder) in the system file manager. Files are selected
+/// in Finder / Explorer (`open -R`); folders are opened directly. When the
+/// exact path no longer exists the closest existing ancestor folder is opened
+/// so the user still lands somewhere useful.
+#[tauri::command]
+fn reveal_path(path: String) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("path is empty".to_string());
+    }
+    let target = expand_tilde(trimmed);
+    if target.is_dir() {
+        open_folder_in_file_manager(&target)?;
+        return Ok(target.to_string_lossy().to_string());
+    }
+    if !target.exists() {
+        if let Some(parent) = target.parent() {
+            if parent.is_dir() {
+                open_folder_in_file_manager(parent)?;
+                return Ok(parent.to_string_lossy().to_string());
+            }
+        }
+        return Err(format!("path does not exist: {}", target.display()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("open")
+            .arg("-R")
+            .arg(&target)
+            .status()
+            .map_err(|e| format!("failed to launch Finder: {e}"))?;
+        if !status.success() {
+            return Err(format!("open exited with status {status}"));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", target.display()))
+            .spawn()
+            .map_err(|e| format!("failed to launch Explorer: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let parent = target
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| target.clone());
+        open_folder_in_file_manager(&parent)?;
+    }
+    Ok(target.to_string_lossy().to_string())
+}
+
+// ── Import / export link lists ──────────────────────────────────────────
+
+/// Upper bound for imported link lists to avoid loading huge files into the
+/// webview by accident.
+const MAX_IMPORT_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, serde::Serialize)]
+struct ImportedTextFile {
+    path: String,
+    content: String,
+}
+
+/// Pick a text/CSV/M3U playlist file and return its contents.
+#[tauri::command]
+async fn pick_import_file(app: tauri::AppHandle) -> Result<Option<ImportedTextFile>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("Playlist & Text", &["txt", "csv", "m3u8", "m3u"])
+        .pick_file(move |file| {
+            let _ = tx.send(file);
+        });
+    let file = rx.await.map_err(|e| e.to_string())?;
+    let Some(path) = file.and_then(|f| f.into_path().ok()) else {
+        return Ok(None);
+    };
+    let meta = std::fs::metadata(&path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    if meta.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(format!(
+            "file is too large ({} bytes, limit {MAX_IMPORT_FILE_BYTES})",
+            meta.len()
+        ));
+    }
+    let bytes =
+        std::fs::read(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let content = String::from_utf8_lossy(&bytes)
+        .trim_start_matches('\u{feff}')
+        .to_string();
+    Ok(Some(ImportedTextFile {
+        path: path.to_string_lossy().to_string(),
+        content,
+    }))
+}
+
+/// Write UTF-8 text to a path picked by the user (used for exporting links).
+#[tauri::command]
+fn write_text_file(path: String, content: String) -> Result<String, String> {
+    let target = PathBuf::from(path.trim());
+    if target.as_os_str().is_empty() {
+        return Err("empty file path".into());
+    }
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create directory {}: {e}", parent.display()))?;
+        }
+    }
+    std::fs::write(&target, content.as_bytes())
+        .map_err(|e| format!("failed to write {}: {e}", target.display()))?;
+    Ok(target.to_string_lossy().to_string())
 }
 
 fn path_string(file: Option<tauri_plugin_dialog::FilePath>) -> Option<String> {
@@ -373,21 +847,44 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             pick_output_dir,
             pick_save_path,
             apple_login,
-            apple_logout
+            apple_logout,
+            open_output_folder,
+            reveal_path,
+            pick_import_file,
+            write_text_file,
+            set_menu_locale
         ])
         .setup(|app| {
             let port = start_embedded_server()?;
             let url: tauri::Url = format!("http://127.0.0.1:{port}/").parse()?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+
+            let locale = amdl_core::settings::load()
+                .get("language")
+                .and_then(|v| v.as_str())
+                .map(menu_locale_for_language)
+                .unwrap_or("zh");
+            let menu = build_app_menu(app.handle(), locale)?;
+            app.set_menu(menu)?;
+
+            let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title(WINDOW_TITLE)
                 .inner_size(MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT)
                 .min_inner_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
                 .center()
                 .resizable(true)
-                .on_navigation(move |target| is_local_url(target.as_str(), port))
-                .build()?;
+                .on_navigation(move |target| is_local_url(target.as_str(), port));
+            // Apple Music-style chrome: let the sidebar extend under the
+            // traffic lights (the webview adds top padding + drag regions).
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true);
+            }
+            builder.build()?;
             Ok(())
         })
+        .on_menu_event(dispatch_menu_event)
         .run(tauri::generate_context!())?;
     Ok(())
 }
@@ -490,6 +987,59 @@ mod tests {
             Some("TOKEN456")
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn output_dir_resolution_handles_relative_absolute_and_defaults() {
+        let base = Path::new("/tmp/amdl-base");
+        assert_eq!(
+            resolve_output_dir_with(None, "./Apple Music", base),
+            base.join("Apple Music")
+        );
+        assert_eq!(
+            resolve_output_dir_with(Some("./Downloads"), "./Apple Music", base),
+            base.join("Downloads")
+        );
+        assert_eq!(
+            resolve_output_dir_with(Some("  "), "/abs/Music", base),
+            PathBuf::from("/abs/Music")
+        );
+        assert_eq!(
+            resolve_output_dir_with(Some("/custom/out"), "./Apple Music", base),
+            PathBuf::from("/custom/out")
+        );
+        assert_eq!(resolve_output_dir_with(Some(""), "", base), base.to_path_buf());
+    }
+
+    #[test]
+    fn menu_labels_are_localized_and_actions_are_mapped() {
+        let zh = menu_labels("zh-CN");
+        let en = menu_labels("en-US");
+        assert_eq!(zh.open_downloads, "打开下载文件夹");
+        assert_eq!(en.open_downloads, "Open Downloads Folder");
+        assert_eq!(menu_locale_for_language("zh-CN"), "zh");
+        assert_eq!(menu_locale_for_language("en-US"), "en");
+        assert_eq!(
+            menu_action(MENU_ACTION_OPEN_DOWNLOADS),
+            Some(MENU_ACTION_OPEN_DOWNLOADS)
+        );
+        assert_eq!(menu_action("not_a_menu_action"), None);
+    }
+
+    #[test]
+    fn write_text_file_creates_parent_and_writes_content() {
+        let dir = std::env::temp_dir().join(format!("amdl-write-{}", uuid::Uuid::new_v4()));
+        let target = dir.join("links.txt");
+        let written = write_text_file(
+            target.to_string_lossy().to_string(),
+            "https://music.apple.com/cn/song/1\n".into(),
+        )
+        .unwrap();
+        assert_eq!(PathBuf::from(written), target);
+        let text = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(text, "https://music.apple.com/cn/song/1\n");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(write_text_file("   ".into(), "x".into()).is_err());
     }
 
     #[tokio::test]

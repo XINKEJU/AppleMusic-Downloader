@@ -13,6 +13,8 @@ import {
   type AccountStatus,
 } from "../service";
 import { useToast } from "./Toast";
+import { useFolderActions } from "../desktop";
+import { FolderIcon } from "./icons";
 
 function LibraryIcon() {
   return (
@@ -71,6 +73,7 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
   const { version, check: checkBackend } = useBackendStatus();
   const { updateInfo, checking, check } = useCheckUpdate();
   const toast = useToast();
+  const { openFolder } = useFolderActions();
   const [showModal, setShowModal] = useState(false);
   const [account, setAccount] = useState<AccountStatus | null>(null);
   const accountRetryRef = useRef(0);
@@ -150,8 +153,8 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
   return (
     <>
       <nav className="am-sidebar">
-        {/* Brand — draggable title area */}
-        <div className="sidebar-brand">
+        {/* Brand — draggable title area (Tauri overlay title bar) */}
+        <div className="sidebar-brand" data-tauri-drag-region="deep">
           <div className="sidebar-logo">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
               <path d="M9 18V5l12-2v13" />
@@ -201,6 +204,16 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-muted)", flexShrink: 0 }}>
               <polyline points="9 18 15 12 9 6" />
             </svg>
+          </button>
+
+          <button
+            type="button"
+            className="sidebar-folder-btn"
+            onClick={() => { void openFolder(); }}
+            title={t("common.open_folder")}
+          >
+            <FolderIcon size={15} />
+            <span className="truncate">{t("common.open_folder")}</span>
           </button>
 
           <div className="sidebar-foot-row">

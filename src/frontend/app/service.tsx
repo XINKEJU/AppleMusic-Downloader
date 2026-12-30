@@ -48,6 +48,8 @@ export interface TaskInfo {
   created_at: string;
   updated_at: string;
   urls: string[];
+  /** Raw output_path the task was submitted with (relative or absolute). */
+  output_path?: string;
 }
 
 export interface HealthResponse {
