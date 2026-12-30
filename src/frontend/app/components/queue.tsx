@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { apiUrl, useTasks, useCancelTask, useTaskLogs, useItemProgress, type ItemProgress } from "../service";
 import { useI18n } from "../i18n";
 import type { TaskInfo, TaskListResponse } from "../service";
-import { notifyLocalLibraryChanged, useFolderActions } from "../desktop";
+import { notifyLocalLibraryChanged, notifyTasksChanged, useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
 
 function statusIcon(status: string) {
@@ -87,21 +87,40 @@ export default function Queue() {
       }
       prevStatusRef.current = next;
       baseRefresh();
+      notifyTasksChanged(data.tasks.filter((task) => task.status === "running" || task.status === "pending").length);
       if (newlyCompleted) notifyLocalLibraryChanged();
     } catch {
       /* backend not ready */
     }
   }, [baseRefresh]);
 
+  const hasActive = tasks.some((task) => task.status === "running" || task.status === "pending");
+
+  // Adaptive polling: fast while a download is active, slow when idle, and
+  // suspended entirely while the window is in the background.
   useEffect(() => {
-    refresh();
-    if (!autoRefresh) {
-      if (timerRef.current) clearInterval(timerRef.current);
-      return;
-    }
-    timerRef.current = setInterval(refresh, 3000);
-    return () => { if (timerRef.current) clearInterval(timerRef.current); };
-  }, [autoRefresh, refresh]);
+    void refresh();
+    if (!autoRefresh) return;
+    let disposed = false;
+    const schedule = () => {
+      if (disposed) return;
+      const delay = hasActive ? 1200 : 6000;
+      timerRef.current = setTimeout(async () => {
+        if (!document.hidden) await refresh();
+        schedule();
+      }, delay);
+    };
+    const onVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      disposed = true;
+      if (timerRef.current) clearTimeout(timerRef.current);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [autoRefresh, hasActive, refresh]);
 
   const toggle = useCallback((id: string) => {
     setExpanded((prev) => (prev === id ? null : id));
@@ -201,10 +220,13 @@ function TaskRowContainer({
 
   useEffect(() => {
     if (!expanded) return;
-    refresh();
-    const timer = setInterval(refresh, 3000);
+    void refresh();
+    const delay = task.status === "running" ? 1500 : 6000;
+    const timer = setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, delay);
     return () => clearInterval(timer);
-  }, [expanded, refresh]);
+  }, [expanded, refresh, task.status]);
 
   return (
     <TaskRow

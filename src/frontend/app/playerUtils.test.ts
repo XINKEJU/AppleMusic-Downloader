@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canPlayTrack, catalogIdFor, isLocalTrack, uniquePlayable, type PlayerTrack } from "./playerUtils.ts";
+import { canPlayTrack, catalogIdFor, isLocalTrack, pushRecentTrack, readRecentTracks, RECENT_MAX, uniquePlayable, type PlayerTrack } from "./playerUtils.ts";
 
 const localTrack: PlayerTrack = {
   id: "a1b2c3d4e5f60718293a4b5c",
@@ -54,4 +54,27 @@ test("tracks without local audio, catalog id or preview are not playable", () =>
     audio_url: undefined,
   };
   assert.equal(canPlayTrack(unplayable), false);
+});
+
+test("recent tracks are deduplicated, most-recent-first and capped", () => {
+  const store = new Map<string, string>();
+  (globalThis as unknown as { localStorage: Storage }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v); },
+    removeItem: (k: string) => { store.delete(k); },
+    clear: () => store.clear(),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() { return store.size; },
+  } as Storage;
+
+  for (let i = 0; i < RECENT_MAX + 3; i++) {
+    pushRecentTrack({ ...catalogTrack, id: String(100 + i), title: `Song ${i}` });
+  }
+  pushRecentTrack(catalogTrack);
+  const recent = readRecentTracks();
+  assert.equal(recent.length, RECENT_MAX);
+  assert.equal(recent[0].id, catalogTrack.id);
+  assert.equal(new Set(recent.map((x) => x.id)).size, RECENT_MAX);
+  assert.equal(recent.some((x) => x.id === "100"), false, "oldest entry was evicted");
+  delete (globalThis as unknown as { localStorage?: Storage }).localStorage;
 });

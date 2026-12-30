@@ -14,7 +14,9 @@ import {
   mediaUrl,
   fetchLyrics,
   fetchLocalLyrics,
+  isTauri,
   preparePlayback,
+  tauriInvoke,
   type LyricsResponse,
 } from "./service";
 import { useI18n } from "./i18n";
@@ -35,9 +37,11 @@ import {
   isLocalTrack,
   lrcToPlain,
   parseLrc,
+  pushRecentTrack,
   readCachedLyrics,
   readLyricsStore,
   readPersisted,
+  readRecentTracks,
   trackTints,
   uniquePlayable,
   writeCachedLyrics,
@@ -71,7 +75,8 @@ interface PlayerContextValue {
   preparing: boolean;
   /** Which audio source is loaded; null while nothing is loaded (yet). */
   source: PlaybackSource | null;
-  currentTime: number;
+  /** Most recently played tracks for the sidebar quick list. */
+  recentTracks: PlayerTrack[];
   duration: number;
   volume: number;
   lyricsOpen: boolean;
@@ -83,6 +88,8 @@ interface PlayerContextValue {
   playTrack: (track: PlayerTrack, queue?: PlayerTrack[]) => void;
   toggle: () => void;
   seek: (seconds: number) => void;
+  /** Relative seek (used by media keys / keyboard shortcuts). */
+  seekBy: (delta: number) => void;
   next: () => void;
   prev: () => void;
   close: () => void;
@@ -94,11 +101,22 @@ interface PlayerContextValue {
 }
 
 const PlayerContext = createContext<PlayerContextValue | null>(null);
+/**
+ * Playback position lives in its own context: `timeupdate` fires ~4×/second,
+ * and putting it in the main context would re-render every page that only
+ * needs track/queue/playback state. Subscribe with `usePlayerTime()` in
+ * progress sliders and synced lyrics only.
+ */
+const PlayerTimeContext = createContext<number>(0);
 
 export function usePlayer(): PlayerContextValue {
   const ctx = useContext(PlayerContext);
   if (!ctx) throw new Error("usePlayer must be used inside <PlayerProvider>");
   return ctx;
+}
+
+export function usePlayerTime(): number {
+  return useContext(PlayerTimeContext);
 }
 
 /** Catalog song id usable for full-track preparation and lyrics lookup. */
@@ -121,6 +139,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [source, setSource] = useState<PlaybackSource | null>(null);
+  const [recentTracks, setRecentTracks] = useState<PlayerTrack[]>([]);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolumeState] = useState(0.9);
@@ -273,6 +292,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setDuration(0);
       setLyricsError(null);
       setLyricsLoading(false);
+      setRecentTracks(pushRecentTrack(next));
       beginPlayback(next, autoplay, startAt, opts);
       persist();
     },
@@ -385,6 +405,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setCurrentTime(value);
   }, []);
 
+  const seekBy = useCallback(
+    (delta: number) => {
+      seek(timeRef.current + delta);
+    },
+    [seek],
+  );
+
   const close = useCallback(() => {
     playSeqRef.current += 1;
     prepareAbortRef.current?.abort();
@@ -445,6 +472,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (restoredRef.current) return;
     restoredRef.current = true;
+    setRecentTracks(readRecentTracks());
     const saved = readPersisted();
     if (typeof saved.volume === "number" && saved.volume >= 0 && saved.volume <= 1) {
       volumeRef.current = saved.volume;
@@ -497,6 +525,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("beforeunload", onHide);
     };
   }, [persist]);
+
+  // Push Now Playing metadata to macOS Control Center / Lock Screen / media
+  // keys. Intentionally excludes `currentTime` so this runs only on track or
+  // play-state changes, never on the 4 Hz timeupdate tick.
+  useEffect(() => {
+    if (!isTauri()) return;
+    void tauriInvoke("update_now_playing", {
+      title: track?.title ?? "",
+      artist: track?.artist ?? "",
+      album: track?.album ?? "",
+      duration,
+      elapsed: timeRef.current,
+      playing: isPlaying,
+    }).catch(() => {});
+  }, [track?.id, track?.title, track?.artist, track?.album, duration, isPlaying]);
 
   // ── lyrics: prefetched as soon as a track becomes current ──
   // Local songs read their sidecar `.lrc`/`.srt`/`.ttml` (or embedded lyrics)
@@ -660,7 +703,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       isPlaying,
       preparing,
       source,
-      currentTime,
+      recentTracks,
       duration,
       volume,
       lyricsOpen,
@@ -671,6 +714,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playTrack,
       toggle,
       seek,
+      seekBy,
       next,
       prev,
       close,
@@ -685,7 +729,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       isPlaying,
       preparing,
       source,
-      currentTime,
+      recentTracks,
       duration,
       volume,
       lyricsOpen,
@@ -698,6 +742,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playTrack,
       toggle,
       seek,
+      seekBy,
       next,
       prev,
       close,
@@ -709,6 +754,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   return (
     <PlayerContext.Provider value={value}>
+      <PlayerTimeContext.Provider value={currentTime}>
       {children}
       <audio
         ref={audioRef}
@@ -784,6 +830,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         />
       )}
       <NowPlaying />
+      </PlayerTimeContext.Provider>
     </PlayerContext.Provider>
   );
 }
@@ -792,6 +839,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 export function PlayerBar() {
   const { t } = useI18n();
   const player = usePlayer();
+  const currentTime = usePlayerTime();
   const track = player.track;
   if (!track) return null;
 
@@ -805,7 +853,7 @@ export function PlayerBar() {
   const canStep = playableCount > 1;
   const [tintA, tintB] = trackTints(track);
   const progressPct =
-    total > 0 ? Math.max(0, Math.min(100, (Math.min(player.currentTime, total) / total) * 100)) : 0;
+    total > 0 ? Math.max(0, Math.min(100, (Math.min(currentTime, total) / total) * 100)) : 0;
   const progressStyle = { "--range-pct": `${progressPct}%` } as React.CSSProperties;
   const volumeStyle = { "--range-pct": `${Math.round(player.volume * 100)}%` } as React.CSSProperties;
 
@@ -832,7 +880,7 @@ export function PlayerBar() {
         title={t("nowplaying.open")}
         aria-label={t("nowplaying.open")}
       >
-        <TrackArtwork key={track.id} track={track} className="player-art" iconSize={20} />
+        <TrackArtwork key={track.id} track={track} className="player-art" iconSize={20} priority />
         <div className="min-w-0">
           <div className="player-title" title={track.title}>{track.title}</div>
           <div className="player-sub" title={track.artist}>
@@ -895,7 +943,7 @@ export function PlayerBar() {
           </button>
         </div>
         <div className="player-progress">
-          <span className="player-time">{fmtTime(player.currentTime)}</span>
+          <span className="player-time">{fmtTime(currentTime)}</span>
           <input
             type="range"
             className="progress-range player-dock-range"
@@ -903,7 +951,7 @@ export function PlayerBar() {
             min={0}
             max={total > 0 ? total : 1}
             step={0.1}
-            value={Math.min(player.currentTime, total)}
+            value={Math.min(currentTime, total)}
             onChange={(e) => player.seek(Number(e.target.value))}
             disabled={player.preparing || total <= 0}
             aria-label="seek"

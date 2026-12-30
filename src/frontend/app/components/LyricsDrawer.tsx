@@ -67,7 +67,7 @@ export function LyricsDrawer({
         onTouchMove={() => { userScrollAtRef.current = Date.now(); }}
       >
         <div className="lyrics-hero">
-          <TrackArtwork key={track.id} track={track} className="lyrics-hero-art" iconSize={26} />
+          <TrackArtwork key={track.id} track={track} className="lyrics-hero-art" iconSize={26} priority />
           <div className="min-w-0">
             <div className="lyrics-hero-title" title={track.title}>{track.title}</div>
             <div className="lyrics-hero-artist" title={`${track.artist}${track.album ? ` — ${track.album}` : ""}`}>

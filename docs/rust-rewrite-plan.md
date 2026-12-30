@@ -401,3 +401,14 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
   - `appStore.tsx` 精简为纯设置存储（移除 `pendingUrls`/`importFromText` 与 sessionStorage 缓存）；`desktop.ts` / `DesktopBridge.tsx` 移除 `NEW_DOWNLOAD`、`IMPORT_URLS`、`PENDING_URLS_KEY`、`saveLinkFile`、`pickImportFile`、`saveTextFile`；`localMusic.tsx` 空态按钮改为跳转资料库。
 - **Rust / 原生菜单**：`menu.rs` 删除「新建下载」「导入下载链接…」菜单项与 `MENU_ACTION_NEW_DOWNLOAD`/`MENU_ACTION_IMPORT_URLS`（视图快捷键顺延为 ⌘3 下载队列、⌘4 设置）；`dialogs.rs`、`build.rs`、`lib.rs`、`capabilities/default.json` 清理不再使用的 `pick_import_file` 与 `save_text_file` 命令及权限，保留真实音频导入导出与打开下载文件夹。
 - **验证**：`cargo test --workspace` 38 项全通过，`amdl-app`/`amdl-server` clippy 零告警；`npm test` 7/7、`tsc --noEmit`、前端生产构建通过；Rust 与前端菜单动作契约测试保持同步。
+
+## 26. 侧边栏丰富化、 Apple Music 风格/性能优化与 macOS 深度适配（同日第十八轮）
+
+- **侧边栏与账户入口修复**：此前底部 `account-chip` 点击被写死 `onNavigate("library")`，现改为展开账户弹窗（网页资料库状态 + Atmos 内置原生引擎状态 + 「管理 Apple ID 登录」直达设置页 `data-settings-anchor="account"`），支持点击外部与 Esc 关闭。侧边栏新增「播放列表」分区（正在播放入口、最近播放 Top 4 快捷曲目，点击即播）、「快捷操作」分区（导入歌曲、设置）、下载队列进行中任务角标、播放中动态均衡器指示。
+- **性能**：将 `currentTime` 从 `PlayerContext` 拆出独立 `PlayerTimeContext`，`timeupdate`（约 4Hz）不再触发资料库/本地音乐/侧边栏整树重渲染；`NowPlaying` 仅在打开时挂载时间订阅；队列与日志轮询改为运行态自适应（1.2s / 6s）并在后台暂停；列表封面 `loading="lazy" decoding="async"`，播放栏与大封面 `priority` 优先加载；降低 sidebar/dock 的 blur 半径 30→22。
+- **风格与快捷键**：Apple Music 红色进度填充、均衡器动画、vibrancy 侧边栏与账户弹窗；全局快捷键 空格播放/暂停、左右键 ±5s、⌘←/⌘→ 上下首、⌘L 歌词、⌘F 聚焦当前页搜索框。
+- **macOS 深度适配**：
+  - Finder 拖放音频文件/文件夹到主窗口直接导入本地曲库并刷新/播放（Rust `on_window_event` → `amdl_core::local_library::import_paths` → `amdl-dropped-files` 事件）；`bundle.fileAssociations` 关联 mp3/m4a/mp4/aac/flac/wav/ogg/opus，LaunchServices 打开文件的 argv 亦导入。
+  - 新增菜单栏 Tray 模板图标（随深浅色自动反色），显示当前曲目与播放状态，左键显示/隐藏主窗口，菜单含播放/暂停、上下首、快进快退、歌词、打开下载文件夹、退出。
+  - 通过 `objc2-media-player` 写入控制中心/锁屏 Now Playing 元数据与播放状态，并注册系统媒体键（`togglePlayPause`/`play`/`pause`/`previousTrack`/`nextTrack`/`seekForward`/`seekBackward`），统一派发 `amdl-menu` 动作；AppKit 调用切回主线程执行。
+- **验证**：`cargo test --workspace` 全通过，`amdl-app` clippy 零告警；`npm test` 8/8、`tsc --noEmit`、前端生产构建通过；CDP 端到端验证账户卡片不再跳资料库、弹窗展开、跳转设置锚点、无横向溢出；打包 79.73 MiB，Info.plist 文件关联核对通过，覆盖安装并验证窗口/菜单栏正常启动。

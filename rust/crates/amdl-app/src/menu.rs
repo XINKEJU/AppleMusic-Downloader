@@ -24,6 +24,8 @@ pub const MENU_ACTION_NEXT: &str = "next";
 pub const MENU_ACTION_TOGGLE_LYRICS: &str = "toggle_lyrics";
 pub const MENU_ACTION_TOGGLE_THEME: &str = "toggle_theme";
 pub const MENU_ACTION_INSTALL_GUIDE: &str = "install_guide";
+pub const MENU_ACTION_SEEK_FORWARD: &str = "seek_forward";
+pub const MENU_ACTION_SEEK_BACKWARD: &str = "seek_backward";
 
 /// Every action the frontend bridge handles (used by contract tests).
 pub const MENU_ACTIONS: &[&str] = &[
@@ -40,6 +42,8 @@ pub const MENU_ACTIONS: &[&str] = &[
     MENU_ACTION_TOGGLE_LYRICS,
     MENU_ACTION_TOGGLE_THEME,
     MENU_ACTION_INSTALL_GUIDE,
+    MENU_ACTION_SEEK_FORWARD,
+    MENU_ACTION_SEEK_BACKWARD,
 ];
 
 /// Distinct IDs when an action is present in two different submenus.
@@ -61,6 +65,8 @@ const ACTION_BY_ID: &[(&str, &str)] = &[
     (MENU_ACTION_TOGGLE_LYRICS, MENU_ACTION_TOGGLE_LYRICS),
     (MENU_ACTION_TOGGLE_THEME, MENU_ACTION_TOGGLE_THEME),
     (MENU_ACTION_INSTALL_GUIDE, MENU_ACTION_INSTALL_GUIDE),
+    (MENU_ACTION_SEEK_FORWARD, MENU_ACTION_SEEK_FORWARD),
+    (MENU_ACTION_SEEK_BACKWARD, MENU_ACTION_SEEK_BACKWARD),
 ];
 
 /// Normalize a UI locale to the two menu languages ("zh" / "en").
@@ -182,9 +188,9 @@ fn pack(locale: &str, state: MenuState) -> u16 {
 
 /// Actions received before the webview finished loading are replayed on the
 /// next menu sync so menu clicks are never silently lost at launch.
-static PENDING_ACTIONS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+static PENDING_ACTIONS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn eval_action(app: &AppHandle, action: &'static str) -> bool {
+fn eval_action(app: &AppHandle, action: &str) -> bool {
     let Some(window) = app.get_webview_window("main") else {
         return false;
     };
@@ -207,23 +213,28 @@ fn flush_pending(app: &AppHandle) {
     };
     let mut failed = Vec::new();
     for action in pending.drain(..) {
-        if !eval_action(app, action) {
+        if !eval_action(app, &action) {
             failed.push(action);
         }
     }
     pending.extend(failed);
 }
 
-pub fn dispatch_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
-    let Some(action) = menu_action(event.id().0.as_str()) else {
-        return;
-    };
+/// Dispatch a known action to the webview, queueing it if the page has not
+/// loaded yet. Used by both the native menu bar and the tray / media keys.
+pub fn dispatch_action(app: &AppHandle, action: &str) {
     if !eval_action(app, action) {
         if let Ok(mut pending) = PENDING_ACTIONS.lock() {
-            if !pending.contains(&action) {
-                pending.push(action);
+            if !pending.iter().any(|x| x == action) {
+                pending.push(action.to_owned());
             }
         }
+    }
+}
+
+pub fn dispatch_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
+    if let Some(action) = menu_action(event.id().0.as_str()) {
+        dispatch_action(app, action);
     }
 }
 
@@ -459,7 +470,7 @@ mod tests {
 
     #[test]
     fn every_registered_menu_id_maps_to_a_declared_action() {
-        assert_eq!(ACTION_BY_ID.len(), 14);
+        assert_eq!(ACTION_BY_ID.len(), 16);
         for (id, action) in ACTION_BY_ID {
             assert_eq!(menu_action(id), Some(*action), "id {id}");
             assert!(MENU_ACTIONS.contains(action), "missing frontend action {action}");

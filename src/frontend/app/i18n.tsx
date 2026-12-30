@@ -302,6 +302,20 @@ const zh: Record<string, string> = {
   "local.remove_failed": "移除失败：{detail}",
   "local.load_failed": "读取本地曲库失败：{detail}",
   "player.local_badge": "本地文件",
+  "sidebar.group.playlists": "播放列表",
+  "sidebar.group.tools": "快捷操作",
+  "sidebar.recent": "最近播放",
+  "sidebar.recent_empty": "播放过的歌曲会出现在这里",
+  "sidebar.now_playing": "正在播放",
+  "sidebar.import_songs": "导入歌曲",
+  "sidebar.active_tasks": "个下载进行中",
+  "account.popover.title": "Apple ID 与下载引擎",
+  "account.popover.web": "网页资料库",
+  "account.popover.native": "Atmos 原生引擎",
+  "account.popover.native_on": "已登录 · 可下载原版",
+  "account.popover.native_off": "未登录 · 前往设置登录",
+  "account.popover.manage": "管理 Apple ID 登录",
+  "account.popover.checking": "正在检查…",
 };
 
 const en: Record<string, string> = {
@@ -601,6 +615,20 @@ const en: Record<string, string> = {
   "local.remove_failed": "Could not remove: {detail}",
   "local.load_failed": "Failed to load local library: {detail}",
   "player.local_badge": "Local file",
+  "sidebar.group.playlists": "Playlists",
+  "sidebar.group.tools": "Quick Actions",
+  "sidebar.recent": "Recently Played",
+  "sidebar.recent_empty": "Songs you play will appear here",
+  "sidebar.now_playing": "Now Playing",
+  "sidebar.import_songs": "Import Songs",
+  "sidebar.active_tasks": "downloads active",
+  "account.popover.title": "Apple ID & Download Engines",
+  "account.popover.web": "Web Library",
+  "account.popover.native": "Atmos Native Engine",
+  "account.popover.native_on": "Signed in · Lossless ready",
+  "account.popover.native_off": "Not signed in · Sign in in Settings",
+  "account.popover.manage": "Manage Apple ID Sign-in",
+  "account.popover.checking": "Checking…",
 };
 
 const locales: Record<string, Record<string, string>> = { zh, en };

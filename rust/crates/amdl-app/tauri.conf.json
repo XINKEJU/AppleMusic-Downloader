@@ -26,6 +26,13 @@
       "../../../src/frontend/out": "frontend",
       "resources/native-lite": "native-lite"
     },
+    "fileAssociations": [
+      {
+        "ext": ["mp3", "m4a", "mp4", "aac", "flac", "wav", "ogg", "opus"],
+        "name": "Audio File",
+        "role": "Viewer"
+      }
+    ],
     "macOS": {
       "minimumSystemVersion": "10.15",
       "infoPlist": "Info.plist"

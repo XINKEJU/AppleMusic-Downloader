@@ -5,7 +5,7 @@ import { apiUrl, pickNativePath } from "../service";
 import { useI18n } from "../i18n";
 import type { DependencyCheckItem, DependencyCheckResponse, NativeStatus, WrapperStatus } from "../service";
 import { useAppStore } from "../appStore";
-import { useFolderActions } from "../desktop";
+import { FOCUS_SETTINGS_EVENT, useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
 
 interface DepDownloadStatus {
@@ -180,6 +180,18 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
     void refreshWrapperStatus();
     void refreshNativeStatus();
   }, [refreshWrapperStatus, refreshNativeStatus]);
+
+  // Sidebar account popover can jump straight to the Apple ID sign-in section.
+  useEffect(() => {
+    const onFocus = (event: Event) => {
+      const anchor = (event as CustomEvent<string>).detail;
+      if (!anchor) return;
+      const target = document.querySelector(`[data-settings-anchor="${anchor}"]`);
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+    window.addEventListener(FOCUS_SETTINGS_EVENT, onFocus);
+    return () => window.removeEventListener(FOCUS_SETTINGS_EVENT, onFocus);
+  }, []);
 
   const testWrapper = useCallback(async () => {
     setWrapperTesting(true);
@@ -483,7 +495,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
         </Section>
 
         {/* ══════ Dolby Atmos / macOS native-lite ══════ */}
-        <Section title={locale === "zh" ? "Dolby Atmos 原版 · macOS 原生" : "Dolby Atmos Lossless · macOS Native"}>
+        <Section anchor="account" title={locale === "zh" ? "Dolby Atmos 原版 · macOS 原生" : "Dolby Atmos Lossless · macOS Native"}>
           <div className="settings-row" style={{ alignItems: "flex-start" }}>
             <span className="settings-label">{locale === "zh" ? "一键切换" : "One-click switch"}</span>
             <div className="settings-control flex flex-col gap-2">
@@ -872,9 +884,9 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
 
 /* ── 子组件 ────────────────────────────────────────────── */
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, anchor, children }: { title: string; anchor?: string; children: React.ReactNode }) {
   return (
-    <section className="settings-section">
+    <section className="settings-section" data-settings-anchor={anchor}>
       {title && <div className="settings-section-title">{title}</div>}
       <div className="settings-card">{children}</div>
     </section>

@@ -11,6 +11,10 @@ export const NAVIGATE_EVENT = "amdl-navigate";
 export const MENU_EVENT = "amdl-menu";
 /** Emitted when a download finishes or the local song library changes. */
 export const LOCAL_LIBRARY_CHANGED_EVENT = "amdl-local-library-changed";
+/** Emitted with the number of running/pending tasks for sidebar badges. */
+export const TASKS_CHANGED_EVENT = "amdl-tasks-changed";
+/** Requests Settings to scroll a section into view. */
+export const FOCUS_SETTINGS_EVENT = "amdl-focus-settings";
 export type DesktopPage = "local" | "library" | "queue" | "settings" | "how-to-install";
 
 /** Mirrors `MENU_ACTION_*` in `rust/crates/amdl-app/src/menu.rs`. */
@@ -28,6 +32,8 @@ export const MENU_ACTION = {
   TOGGLE_LYRICS: "toggle_lyrics",
   TOGGLE_THEME: "toggle_theme",
   INSTALL_GUIDE: "install_guide",
+  SEEK_FORWARD: "seek_forward",
+  SEEK_BACKWARD: "seek_backward",
 } as const;
 
 export const MENU_ACTIONS: readonly string[] = Object.values(MENU_ACTION);
@@ -41,6 +47,16 @@ export function navigateTo(page: DesktopPage): void {
 export function notifyLocalLibraryChanged(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(LOCAL_LIBRARY_CHANGED_EVENT));
+}
+
+export function notifyTasksChanged(activeCount: number): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent<number>(TASKS_CHANGED_EVENT, { detail: activeCount }));
+}
+
+export function focusSettingsSection(anchor: string): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent<string>(FOCUS_SETTINGS_EVENT, { detail: anchor }));
 }
 
 // ── Tauri 命令封装 ────────────────────────────────────────────

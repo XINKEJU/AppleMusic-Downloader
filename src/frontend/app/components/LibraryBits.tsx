@@ -23,6 +23,7 @@ export function SongArtwork({ song, size = 44 }: { song: LibrarySong; size?: num
           src={src}
           alt=""
           loading="lazy"
+          decoding="async"
           className="h-full w-full object-cover"
           onError={() => setFailed(true)}
         />

@@ -25,7 +25,7 @@ import {
   type FormState,
   type LibrarySong,
 } from "../service";
-import { pickSavePath, useFolderActions } from "../desktop";
+import { notifyTasksChanged, pickSavePath, useFolderActions } from "../desktop";
 import {
   CATALOG_PAGE_SIZE,
   LIB_CACHE_KEY,
@@ -480,6 +480,15 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
         await submitTask(form);
         // Stay on the current page: playback and list state remain intact.
         toast.success(t("library.download_submitted", { count: urls.length }));
+        fetch(apiUrl("/api/tasks"))
+          .then((r) => r.json())
+          .then((data) => {
+            const active = Array.isArray(data?.tasks)
+              ? data.tasks.filter((task: { status?: string }) => task.status === "running" || task.status === "pending").length
+              : 0;
+            notifyTasksChanged(active);
+          })
+          .catch(() => {});
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const detail = msg === "NETWORK_ERROR" ? t("download.failed.backend") : msg;
@@ -829,6 +838,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
                   <line x1="21" y1="21" x2="16.65" y2="16.65" />
                 </svg>
                 <input
+                  data-search-input
                   className="input"
                   value={queryValue}
                   onChange={(e) => setQueryValue(e.target.value)}

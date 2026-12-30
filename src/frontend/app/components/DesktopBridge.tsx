@@ -18,7 +18,7 @@ import {
   type DesktopPage,
   type MenuAction,
 } from "../desktop";
-import { exportLocalSongs, importLocalPaths } from "../service";
+import { exportLocalSongs, fetchLocalTracks, importLocalPaths } from "../service";
 
 /**
  * Invisible bridge connecting the native macOS menu bar to the React app.
@@ -37,6 +37,49 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
   activeRef.current = active;
 
   const handlerRef = useRef<(action: string) => void>(() => {});
+  const keyRef = useRef<(event: KeyboardEvent) => void>(() => {});
+
+  keyRef.current = (event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null;
+    const editing = !!target?.closest("input, textarea, select, [contenteditable='true']");
+    const mod = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+
+    if (mod && key === "f" && !editing) {
+      const input = document.querySelector<HTMLInputElement>("[data-search-input]");
+      if (input) {
+        event.preventDefault();
+        input.focus();
+        input.select();
+      }
+      return;
+    }
+    if (editing) return;
+    if (mod && key === "l") {
+      if (player.hasLyrics) {
+        event.preventDefault();
+        player.setLyricsOpen(!player.lyricsOpen);
+      }
+      return;
+    }
+    if (!player.track) return;
+    if (event.code === "Space" && !mod) {
+      event.preventDefault();
+      player.toggle();
+    } else if (mod && event.key === "ArrowLeft") {
+      event.preventDefault();
+      player.prev();
+    } else if (mod && event.key === "ArrowRight") {
+      event.preventDefault();
+      player.next();
+    } else if (!mod && event.key === "ArrowLeft") {
+      event.preventDefault();
+      player.seekBy(-5);
+    } else if (!mod && event.key === "ArrowRight") {
+      event.preventDefault();
+      player.seekBy(5);
+    }
+  };
 
   handlerRef.current = (action: string) => {
     switch (action) {
@@ -72,6 +115,12 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
         break;
       case MENU_ACTION.TOGGLE_THEME:
         toggleTheme();
+        break;
+      case MENU_ACTION.SEEK_FORWARD:
+        if (player.track) player.seekBy(5);
+        break;
+      case MENU_ACTION.SEEK_BACKWARD:
+        if (player.track) player.seekBy(-5);
         break;
       case MENU_ACTION.IMPORT_SONGS:
         void handleImportSongs();
@@ -137,6 +186,41 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
     };
     window.addEventListener(MENU_EVENT, onMenu);
     return () => window.removeEventListener(MENU_EVENT, onMenu);
+  }, []);
+
+  // Apple Music-like keyboard shortcuts; the ref keeps one listener for the
+  // whole session instead of re-binding on every playback state change.
+  // Finder drag-and-drop is imported by the Rust shell; this event refreshes
+  // the library UI and plays the first added file when nothing is playing.
+  useEffect(() => {
+    const onDropped = (event: Event) => {
+      const detail = (event as CustomEvent<{ added?: number; skipped?: number; errors?: string[]; play?: boolean }>).detail;
+      if (!detail) return;
+      notifyLocalLibraryChanged();
+      if (activeRef.current !== "local") navigateTo("local");
+      if (detail.added && detail.added > 0) {
+        toast.success(t("local.import_done", { count: detail.added, skipped: detail.skipped ?? 0 }));
+        if (detail.play && !player.track) {
+          fetchLocalTracks()
+            .then((res) => {
+              const first = res.tracks.find((x) => !!x.audio_url);
+              if (first) player.playTrack(first, res.tracks);
+            })
+            .catch(() => {});
+        }
+      }
+      if (detail.errors?.length) {
+        toast.error(t("local.import_some_failed", { detail: detail.errors.slice(0, 2).join("; ") }));
+      }
+    };
+    window.addEventListener("amdl-dropped-files", onDropped);
+    return () => window.removeEventListener("amdl-dropped-files", onDropped);
+  }, [player, t, toast]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => keyRef.current(event);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   // The Rust shell seeds its menu from the persisted `ui_language`, so the

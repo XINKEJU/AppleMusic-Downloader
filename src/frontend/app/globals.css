@@ -56,7 +56,7 @@
   --text-heading: rgba(255, 255, 255, 0.96);
 
   --sidebar-bg: rgba(26, 26, 29, 0.74);
-  --sidebar-blur: 30px;
+  --sidebar-blur: 22px;
   --sidebar-saturate: 180%;
   --sidebar-border: rgba(255, 255, 255, 0.065);
   --sidebar-active: rgba(250, 45, 72, 0.16);
@@ -67,7 +67,7 @@
   --log-text: rgba(255, 255, 255, 0.62);
   --scrollbar-thumb: rgba(255, 255, 255, 0.1);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.22);
-  --dock-bg: rgba(26, 26, 29, 0.74);
+  --dock-bg: rgba(26, 26, 29, 0.82);
   --drawer-bg: rgba(23, 23, 26, 0.975);
   --np-base: rgba(18, 18, 21, 0.985);
   --np-panel: rgba(32, 32, 36, 0.86);
@@ -113,7 +113,7 @@
   --text-heading: rgba(0, 0, 0, 0.94);
 
   --sidebar-bg: rgba(240, 240, 243, 0.8);
-  --sidebar-blur: 30px;
+  --sidebar-blur: 22px;
   --sidebar-saturate: 180%;
   --sidebar-border: rgba(0, 0, 0, 0.07);
   --sidebar-active: rgba(250, 45, 72, 0.11);
@@ -901,7 +901,7 @@ input[type="checkbox"]:indeterminate::after {
   display: flex;
   flex-direction: column;
   flex: none;
-  width: 228px;
+  width: 238px;
   height: 100%;
   background: var(--sidebar-bg);
   backdrop-filter: blur(var(--sidebar-blur)) saturate(var(--sidebar-saturate));
@@ -1006,8 +1006,117 @@ input[type="checkbox"]:indeterminate::after {
   width: 20px;
   height: 20px;
 }
+.nav-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.nav-badge {
+  flex: none;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--accent);
+  box-shadow: 0 2px 8px -2px var(--accent-glow);
+}
+
+/* Apple Music-style animated level meter for the currently playing section. */
+.eq-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: none;
+  width: 11px;
+  height: 12px;
+  color: var(--accent);
+}
+.eq-bars i {
+  display: block;
+  width: 2px;
+  height: 4px;
+  border-radius: 2px;
+  background: currentColor;
+  transform-origin: bottom;
+}
+.eq-bars.is-playing i:nth-child(1) { animation: eq-bounce 0.78s ease-in-out infinite; }
+.eq-bars.is-playing i:nth-child(2) { animation: eq-bounce 0.62s ease-in-out 0.15s infinite; }
+.eq-bars.is-playing i:nth-child(3) { animation: eq-bounce 0.88s ease-in-out 0.3s infinite; }
+@keyframes eq-bounce {
+  0%, 100% { height: 3px; }
+  50% { height: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .eq-bars.is-playing i { animation: none; height: 8px; }
+}
+
+.sidebar-playlist-label {
+  padding: 9px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+}
+.sidebar-recent-empty {
+  padding: 2px 10px 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.sidebar-recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.recent-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s var(--ease-spring);
+}
+.recent-item:hover { background: var(--sidebar-hover); }
+.recent-item.is-current { background: var(--sidebar-active); }
+.recent-art {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.recent-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.recent-title, .recent-artist {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.recent-title { font-size: 12px; font-weight: 500; }
+.recent-item.is-current .recent-title { color: var(--accent); font-weight: 600; }
+.recent-artist { font-size: 10.5px; color: var(--text-muted); margin-top: 1px; }
 
 .sidebar-footer {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1075,6 +1184,76 @@ input[type="checkbox"]:indeterminate::after {
   background: var(--success);
   box-shadow: 0 0 0 3px var(--success-soft);
 }
+.account-chip.is-open { background: var(--sidebar-hover); }
+.account-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.18s var(--ease-spring);
+}
+.account-chip.is-open .account-chevron { transform: rotate(180deg); }
+
+.account-popover {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% + 8px);
+  z-index: 60;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--drawer-bg);
+  border: 1px solid var(--panel-border-strong);
+  box-shadow: var(--panel-shadow);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+}
+.account-popover-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 9px;
+}
+.account-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 11.5px;
+}
+.account-popover-row + .account-popover-row { border-top: 1px solid var(--divider); }
+.account-popover-key { color: var(--text-dim); flex: none; }
+.account-popover-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--text-body);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.account-popover-val.is-on { color: var(--success); }
+.account-popover-val .account-dot { background: var(--text-muted); box-shadow: none; }
+.account-popover-val.is-on .account-dot { background: var(--success); box-shadow: 0 0 0 3px var(--success-soft); }
+.account-popover-action {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  margin-top: 9px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+.account-popover-action:hover { filter: brightness(1.12); }
 
 .sidebar-foot-row {
   display: flex;
@@ -1900,8 +2079,8 @@ details[open] .settings-advanced-summary svg {
   padding: 0 20px;
   border-top: 1px solid var(--panel-border);
   background: var(--dock-bg);
-  backdrop-filter: blur(30px) saturate(180%);
-  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
   overflow: hidden;
   cursor: pointer;
   animation: fade-in-up 0.24s var(--ease-spring) both;
@@ -2106,6 +2285,10 @@ input[type="range"].progress-range:disabled {
 .player-dock-range {
   flex: 1 1 auto;
   min-width: 70px;
+  --range-fill: var(--accent);
+}
+.np-range {
+  --range-fill: var(--accent);
 }
 
 /* ══════════════════════════════════════════════════════════════

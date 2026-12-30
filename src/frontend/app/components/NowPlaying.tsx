@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../i18n";
-import { usePlayer } from "../player";
+import { usePlayer, usePlayerTime } from "../player";
 import { fmtTime, lrcToPlain, parseLrc, trackTints } from "../playerUtils";
 import { TrackArtwork } from "./TrackArtwork";
 
@@ -14,6 +14,14 @@ import { TrackArtwork } from "./TrackArtwork";
  */
 export function NowPlaying() {
   const player = usePlayer();
+  if (!player.nowPlaying || !player.track) return null;
+  return <NowPlayingView />;
+}
+
+/** Mounted only while open so the 4 Hz time subscription is idle otherwise. */
+function NowPlayingView() {
+  const player = usePlayer();
+  const currentTime = usePlayerTime();
   const { t } = useI18n();
   const [tab, setTab] = useState<"lyrics" | "queue">("lyrics");
   const [userScrollAt, setUserScrollAt] = useState(0);
@@ -28,9 +36,6 @@ export function NowPlaying() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         player.setNowPlaying(false);
-      } else if (e.key === " " && !(e.target instanceof HTMLInputElement)) {
-        e.preventDefault();
-        player.toggle();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -51,11 +56,11 @@ export function NowPlaying() {
     if (syncedLines.length === 0) return -1;
     let idx = -1;
     for (let i = 0; i < syncedLines.length; i++) {
-      if (syncedLines[i].time <= player.currentTime + 0.15) idx = i;
+      if (syncedLines[i].time <= currentTime + 0.15) idx = i;
       else break;
     }
     return idx;
-  }, [syncedLines, player.currentTime]);
+  }, [syncedLines, currentTime]);
 
   useEffect(() => {
     if (!open || tab !== "lyrics" || syncedLines.length === 0 || activeLine < 0) return;
@@ -77,7 +82,7 @@ export function NowPlaying() {
         ? 30
         : 0;
   const progressPct =
-    total > 0 ? Math.max(0, Math.min(100, (Math.min(player.currentTime, total) / total) * 100)) : 0;
+    total > 0 ? Math.max(0, Math.min(100, (Math.min(currentTime, total) / total) * 100)) : 0;
   const progressStyle = { "--range-pct": `${progressPct}%` } as React.CSSProperties;
   const volumeStyle = { "--range-pct": `${Math.round(player.volume * 100)}%` } as React.CSSProperties;
   const playableCount = player.queue.filter((item) => !!item).length;
@@ -157,7 +162,7 @@ export function NowPlaying() {
               aria-hidden="true"
               style={{ background: `linear-gradient(145deg, ${tintA}, ${tintB})` }}
             />
-            <TrackArtwork key={track.id} track={track} className="np-art" iconSize={54} />
+            <TrackArtwork key={track.id} track={track} className="np-art" iconSize={54} priority />
           </div>
 
           <div className="np-meta">
@@ -172,7 +177,7 @@ export function NowPlaying() {
 
           <div className="np-player">
             <div className="np-progress">
-              <span className="np-time">{fmtTime(player.currentTime)}</span>
+              <span className="np-time">{fmtTime(currentTime)}</span>
               <input
                 type="range"
                 className="progress-range np-range"
@@ -180,7 +185,7 @@ export function NowPlaying() {
                 min={0}
                 max={total > 0 ? total : 1}
                 step={0.1}
-                value={Math.min(player.currentTime, total)}
+                value={Math.min(currentTime, total)}
                 onChange={(e) => player.seek(Number(e.target.value))}
                 disabled={player.preparing || total <= 0}
                 aria-label="seek"

@@ -20,6 +20,7 @@
     "allow-reveal-path",
     "allow-pick-audio-files",
     "allow-set-menu-locale",
-    "allow-set-menu-state"
+    "allow-set-menu-state",
+    "allow-update-now-playing"
   ]
 }

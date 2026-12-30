@@ -13,12 +13,13 @@
 mod auth;
 mod dialogs;
 mod fs_ops;
+mod macos_integration;
 mod menu;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub use auth::APPLE_LOGIN_LABEL;
 pub use menu::MENU_ACTIONS;
@@ -164,6 +165,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             fs_ops::reveal_path,
             menu::set_menu_locale,
             menu::set_menu_state,
+            macos_integration::update_now_playing,
         ])
         .setup(move |app| {
             let url: tauri::Url = format!("http://127.0.0.1:{port}/").parse()?;
@@ -172,6 +174,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             menu::initialise(locale);
             let menu = menu::build_app_menu(app.handle(), locale, Default::default())?;
             app.set_menu(menu)?;
+            let tray = macos_integration::setup_tray(app.handle())?;
+            app.manage(tray);
 
             // Inject the per-launch token into the webview only, so no other
             // local process can read it from the HTML or the URL bar.
@@ -196,7 +200,30 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .title_bar_style(tauri::TitleBarStyle::Overlay)
                     .hidden_title(true);
             }
-            builder.build()?;
+            let window = builder.build()?;
+            // Finder → app drag-and-drop: import audio files/folders directly.
+            let handle_for_drop = app.handle().clone();
+            window.on_window_event(move |event| {
+                if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                    if macos_integration::has_importable_paths(paths) {
+                        macos_integration::handle_dropped_files(&handle_for_drop, paths);
+                    }
+                }
+            });
+            // Opening an audio file from Finder via file association launches a
+            // second invocation with the path in argv (macOS LaunchServices).
+            let opened: Vec<PathBuf> = std::env::args()
+                .skip(1)
+                .map(PathBuf::from)
+                .filter(|p| macos_integration::has_importable_paths(std::slice::from_ref(p)))
+                .collect();
+            if !opened.is_empty() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    macos_integration::handle_dropped_files(&handle, &opened);
+                });
+            }
             Ok(())
         })
         .on_menu_event(menu::dispatch_menu_event)

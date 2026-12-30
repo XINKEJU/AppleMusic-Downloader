@@ -16,6 +16,7 @@ fn main() {
                 "pick_audio_files",
                 "set_menu_locale",
                 "set_menu_state",
+                "update_now_playing",
             ]),
         ),
     )

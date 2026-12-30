@@ -9,10 +9,13 @@ export function TrackArtwork({
   track,
   className,
   iconSize = 18,
+  priority = false,
 }: {
   track: PlayerTrack;
   className?: string;
   iconSize?: number;
+  /** Eager-load artwork in the player bar / Now Playing view; lazy in lists. */
+  priority?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const [src, setSrc] = useState<string | null>(null);
@@ -33,6 +36,8 @@ export function TrackArtwork({
           src={src}
           alt=""
           className="h-full w-full object-cover"
+          loading={priority ? "eager" : "lazy"}
+          decoding="async"
           onError={() => setFailed(true)}
         />
       ) : (

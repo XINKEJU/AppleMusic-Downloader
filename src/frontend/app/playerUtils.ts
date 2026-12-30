@@ -14,6 +14,8 @@ export type PlayerTrack = import("./service").LibrarySong & {
 };
 
 export const STORAGE_KEY = "amdl_player_v1";
+export const RECENT_KEY = "amdl_recent_v1";
+export const RECENT_MAX = 8;
 export const MAX_PREVIEW_SECONDS = 30;
 export const LYRICS_CACHE_KEY = "amdl_lyrics_v1";
 export const LYRICS_CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -77,6 +79,32 @@ export function readPersisted(): PersistedPlayer {
   } catch {
     return {};
   }
+}
+
+/** Recently played tracks for the sidebar's Apple Music-style quick list. */
+export function readRecentTracks(): PlayerTrack[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(canPlayTrack).slice(0, RECENT_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function pushRecentTrack(track: PlayerTrack): PlayerTrack[] {
+  if (!canPlayTrack(track)) return readRecentTracks();
+  const next = [track, ...readRecentTracks().filter((x) => x.id !== track.id)].slice(0, RECENT_MAX);
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    } catch {
+      /* storage unavailable — keep in-memory list */
+    }
+  }
+  return next;
 }
 
 export function uniquePlayable(list: PlayerTrack[]): PlayerTrack[] {

@@ -533,6 +533,7 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
               <input
+                data-search-input
                 className="input"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
