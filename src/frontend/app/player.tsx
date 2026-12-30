@@ -132,6 +132,69 @@ function fmtTime(seconds: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+// ── artwork tints (Apple Music style colour pairs derived from the track) ──
+
+const TRACK_TINTS: Array<[string, string]> = [
+  ["#fa233b", "#ff6482"],
+  ["#0a84ff", "#64d2ff"],
+  ["#ff7a1a", "#ffb340"],
+  ["#7c5cff", "#bf9bff"],
+  ["#14b8a6", "#5eead4"],
+  ["#db2777", "#f472b6"],
+  ["#f59e0b", "#fbbf24"],
+];
+
+function hashString(value: string): number {
+  let hash = 0;
+  for (let i = 0; i < value.length; i++) {
+    hash = (hash * 31 + value.charCodeAt(i)) >>> 0;
+  }
+  return hash;
+}
+
+function trackTints(track: PlayerTrack): [string, string] {
+  const key = `${track.id}|${track.title}|${track.artist}`;
+  return TRACK_TINTS[hashString(key) % TRACK_TINTS.length];
+}
+
+function TrackArtwork({
+  track,
+  className,
+  iconSize = 18,
+}: {
+  track: PlayerTrack;
+  className?: string;
+  iconSize?: number;
+}) {
+  const [failed, setFailed] = useState(false);
+  const [a, b] = trackTints(track);
+  const showImg = !!track.artwork_url && !failed;
+  return (
+    <div
+      className={className}
+      style={{ background: showImg ? undefined : `linear-gradient(145deg, ${b}, ${a})` }}
+    >
+      {showImg ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={track.artwork_url as string}
+          alt=""
+          className="h-full w-full object-cover"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <span className="art-fallback">
+          <svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 18V5l12-2v13" />
+            <circle cx="6" cy="18" r="3" />
+            <circle cx="18" cy="16" r="3" />
+          </svg>
+        </span>
+      )}
+    </div>
+  );
+}
+
 // ── persistent lyrics cache (localStorage, LRU-capped) ────────────────────
 
 interface PersistedLyricsEntry {
@@ -824,14 +887,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       {lyricsOpen && track && (
         <aside className="lyrics-drawer" aria-label={t("lyrics.title")}>
           <div
-            className="flex items-center justify-between gap-2 px-5 py-3.5"
-            style={{ borderBottom: "1px solid var(--panel-border)" }}
-          >
+            className="lyrics-glow"
+            aria-hidden="true"
+            style={{
+              background: `radial-gradient(130% 55% at 50% 0%, ${trackTints(track)[0]} 0%, transparent 65%)`,
+            }}
+          />
+          <div className="lyrics-header">
             <div className="flex min-w-0 items-center gap-2">
               <span className="eyebrow">{t("lyrics.title")}</span>
-              <span className="truncate text-[11px]" style={{ color: "var(--text-dim)" }}>
-                {track.title}
-              </span>
             </div>
             <button
               className="icon-btn shrink-0"
@@ -855,43 +919,28 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               userScrollAtRef.current = Date.now();
             }}
           >
-            <div className="mb-5 flex items-center gap-3">
-              <div className="art-thumb" style={{ width: 54, height: 54, borderRadius: 10 }}>
-                {track.artwork_url ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={track.artwork_url} alt="" className="h-full w-full object-cover" />
-                ) : (
-                  <span className="flex h-full w-full items-center justify-center" style={{ color: "var(--text-muted)" }}>
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M9 18V5l12-2v13" />
-                      <circle cx="6" cy="18" r="3" />
-                      <circle cx="18" cy="16" r="3" />
-                    </svg>
-                  </span>
-                )}
-              </div>
+            <div className="lyrics-hero">
+              <TrackArtwork key={track.id} track={track} className="lyrics-hero-art" iconSize={26} />
               <div className="min-w-0">
-                <div className="truncate text-[13px] font-semibold" style={{ color: "var(--text-heading)" }}>
-                  {track.title}
-                </div>
-                <div className="truncate text-[11px]" style={{ color: "var(--text-dim)" }}>
+                <div className="lyrics-hero-title" title={track.title}>{track.title}</div>
+                <div className="lyrics-hero-artist" title={`${track.artist}${track.album ? ` — ${track.album}` : ""}`}>
                   {track.artist}
                   {track.album ? ` · ${track.album}` : ""}
                 </div>
               </div>
             </div>
             {lyricsLoading && (
-              <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+              <div className="lyrics-state">
                 {t("lyrics.loading")}
               </div>
             )}
             {!lyricsLoading && lyricsError && (
-              <div className="text-[12px]" style={{ color: "var(--accent)" }}>
+              <div className="lyrics-state is-error">
                 {t("lyrics.failed", { detail: lyricsError })}
               </div>
             )}
             {!lyricsLoading && !lyricsError && !hasLyricsContent && (
-              <div className="text-[12px]" style={{ color: "var(--text-muted)" }}>
+              <div className="lyrics-state">
                 {t("lyrics.empty")}
               </div>
             )}
@@ -932,7 +981,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** Bottom playback dock, rendered once per window inside the main column. */
+/** Bottom playback dock, rendered once per window below sidebar and content. */
 export function PlayerBar() {
   const { t } = useI18n();
   const player = usePlayer();
@@ -947,134 +996,157 @@ export function PlayerBar() {
         : 0;
   const playableCount = player.queue.filter(canPlayTrack).length;
   const canStep = playableCount > 1;
+  const [tintA, tintB] = trackTints(track);
+  const progressPct =
+    total > 0 ? Math.max(0, Math.min(100, (Math.min(player.currentTime, total) / total) * 100)) : 0;
+  const progressStyle = { "--range-pct": `${progressPct}%` } as React.CSSProperties;
+  const volumeStyle = { "--range-pct": `${Math.round(player.volume * 100)}%` } as React.CSSProperties;
 
   return (
     <div className="player-dock">
-      <div className="art-thumb shrink-0" style={{ width: 36, height: 36 }}>
-        {track.artwork_url ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={track.artwork_url} alt="" className="h-full w-full object-cover" />
-        ) : (
-          <span className="flex h-full w-full items-center justify-center" style={{ color: "var(--text-muted)" }}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M9 18V5l12-2v13" />
-              <circle cx="6" cy="18" r="3" />
-              <circle cx="18" cy="16" r="3" />
+      <div
+        className="player-dock-bg"
+        aria-hidden="true"
+        style={{
+          background: `linear-gradient(100deg, ${tintA}40 0%, transparent 44%, ${tintB}33 100%)`,
+        }}
+      />
+      <div className="player-track">
+        <TrackArtwork key={track.id} track={track} className="player-art" iconSize={20} />
+        <div className="min-w-0">
+          <div className="player-title" title={track.title}>{track.title}</div>
+          <div className="player-sub" title={track.artist}>
+            {player.preparing ? t("player.preparing") : track.artist}
+          </div>
+        </div>
+      </div>
+
+      <div className="player-center">
+        <div className="player-controls">
+          <button
+            className="icon-btn shrink-0"
+            onClick={player.prev}
+            disabled={!canStep}
+            title={t("player.prev")}
+            aria-label={t("player.prev")}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="19 5 9 12 19 19 19 5" />
+              <rect x="5" y="5" width="2.4" height="14" rx="1" />
             </svg>
+          </button>
+          <button
+            className="player-play-btn shrink-0"
+            onClick={player.toggle}
+            disabled={player.preparing}
+            title={
+              player.preparing
+                ? t("player.preparing")
+                : player.isPlaying
+                  ? t("library.pause")
+                  : t("library.play")
+            }
+            aria-label={player.isPlaying ? t("library.pause") : t("library.play")}
+          >
+            {player.preparing ? (
+              <span className="spinner" aria-hidden="true" />
+            ) : player.isPlaying ? (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                <rect x="6" y="4" width="4" height="16" rx="1" />
+                <rect x="14" y="4" width="4" height="16" rx="1" />
+              </svg>
+            ) : (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" style={{ marginLeft: 2 }}>
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg>
+            )}
+          </button>
+          <button
+            className="icon-btn shrink-0"
+            onClick={player.next}
+            disabled={!canStep}
+            title={t("player.next")}
+            aria-label={t("player.next")}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+              <polygon points="5 5 15 12 5 19 5 5" />
+              <rect x="16.6" y="5" width="2.4" height="14" rx="1" />
+            </svg>
+          </button>
+        </div>
+        <div className="player-progress">
+          <span className="player-time">{fmtTime(player.currentTime)}</span>
+          <input
+            type="range"
+            className="progress-range player-dock-range"
+            style={progressStyle}
+            min={0}
+            max={total > 0 ? total : 1}
+            step={0.1}
+            value={Math.min(player.currentTime, total)}
+            onChange={(e) => player.seek(Number(e.target.value))}
+            disabled={player.preparing || total <= 0}
+            aria-label="seek"
+          />
+          <span className="player-time is-total">{player.preparing ? "--:--" : fmtTime(total)}</span>
+        </div>
+      </div>
+
+      <div className="player-right">
+        {player.source === "preview" && (
+          <span className="badge badge-muted player-badge shrink-0">
+            {t("player.preview_badge")}
           </span>
         )}
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[11.5px] font-medium" style={{ color: "var(--text-body)" }}>
-          {track.title}
-        </div>
-        <div className="truncate text-[10px]" style={{ color: "var(--text-muted)" }}>
-          {player.preparing
-            ? t("player.preparing")
-            : `${track.artist}${player.isPlaying && player.source === "preview" ? ` · ${t("library.now_playing")}` : ""}`}
-        </div>
-      </div>
-      <button
-        className="icon-btn shrink-0"
-        onClick={player.prev}
-        disabled={!canStep}
-        title={t("player.prev")}
-        aria-label={t("player.prev")}
-      >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-          <polygon points="19 5 9 12 19 19 19 5" />
-          <rect x="5" y="5" width="2.4" height="14" rx="1" />
-        </svg>
-      </button>
-      <button
-        className="icon-btn is-active shrink-0"
-        onClick={player.toggle}
-        disabled={player.preparing}
-        title={
-          player.preparing
-            ? t("player.preparing")
-            : player.isPlaying
-              ? t("library.pause")
-              : t("library.play")
-        }
-        aria-label={player.isPlaying ? t("library.pause") : t("library.play")}
-      >
-        {player.preparing ? (
-          <span className="spinner" aria-hidden="true" />
-        ) : player.isPlaying ? (
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-            <rect x="6" y="4" width="4" height="16" rx="1" />
-            <rect x="14" y="4" width="4" height="16" rx="1" />
-          </svg>
-        ) : (
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-            <polygon points="6 4 20 12 6 20 6 4" />
-          </svg>
+        {player.source === "full" && (
+          <span className="badge badge-muted player-badge shrink-0">
+            {t("player.full_badge")}
+          </span>
         )}
-      </button>
-      <button
-        className="icon-btn shrink-0"
-        onClick={player.next}
-        disabled={!canStep}
-        title={t("player.next")}
-        aria-label={t("player.next")}
-      >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
-          <polygon points="5 5 15 12 5 19 5 5" />
-          <rect x="16.6" y="5" width="2.4" height="14" rx="1" />
-        </svg>
-      </button>
-      <span className="shrink-0 text-[10px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-        {fmtTime(player.currentTime)}
-      </span>
-      <input
-        type="range"
-        className="progress-range player-dock-range"
-        min={0}
-        max={total > 0 ? total : 1}
-        step={0.1}
-        value={Math.min(player.currentTime, total)}
-        onChange={(e) => player.seek(Number(e.target.value))}
-        disabled={player.preparing || total <= 0}
-        aria-label="seek"
-      />
-      <span className="shrink-0 text-[10px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-        {player.preparing ? "--:--" : fmtTime(total)}
-      </span>
-      {player.source === "preview" && (
-        <span className="badge badge-muted hidden shrink-0 sm:inline-flex">
-          {t("player.preview_badge")}
+        <span className="icon-btn player-volume-icon" aria-hidden="true" style={{ pointerEvents: "none" }}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none" />
+            <path d="M15.5 8.5a5 5 0 010 7" />
+            <path d="M18.5 5.5a9 9 0 010 13" />
+          </svg>
         </span>
-      )}
-      {player.source === "full" && (
-        <span className="badge badge-muted hidden shrink-0 sm:inline-flex">
-          {t("player.full_badge")}
-        </span>
-      )}
-      <button
-        className={`icon-btn shrink-0 ${player.lyricsOpen ? "is-active" : ""}`}
-        onClick={() => player.setLyricsOpen(!player.lyricsOpen)}
-        disabled={!player.hasLyrics}
-        title={player.hasLyrics ? t("player.lyrics") : t("lyrics.empty")}
-        aria-label={t("player.lyrics")}
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 6h16" />
-          <path d="M4 11h12" />
-          <path d="M4 16h9" />
-        </svg>
-      </button>
-      <button
-        className="icon-btn shrink-0"
-        onClick={player.close}
-        title={t("library.close_player")}
-        aria-label={t("library.close_player")}
-      >
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
-      </button>
+        <input
+          type="range"
+          className="progress-range player-volume"
+          style={volumeStyle}
+          min={0}
+          max={1}
+          step={0.01}
+          value={player.volume}
+          onChange={(e) => player.setVolume(Number(e.target.value))}
+          aria-label={t("player.volume")}
+          title={t("player.volume")}
+        />
+        <button
+          className={`icon-btn shrink-0 ${player.lyricsOpen ? "is-active" : ""}`}
+          onClick={() => player.setLyricsOpen(!player.lyricsOpen)}
+          disabled={!player.hasLyrics}
+          title={player.hasLyrics ? t("player.lyrics") : t("lyrics.empty")}
+          aria-label={t("player.lyrics")}
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 6h16" />
+            <path d="M4 11h12" />
+            <path d="M4 16h9" />
+          </svg>
+        </button>
+        <button
+          className="icon-btn shrink-0"
+          onClick={player.close}
+          title={t("library.close_player")}
+          aria-label={t("library.close_player")}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
     </div>
   );
 }

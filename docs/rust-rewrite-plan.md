@@ -238,3 +238,36 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
   - 浏览器端到端（无头 Chrome 940×760）：输入「晴天」→ 50 条（`已显示 50 条` + 加载更多）→ 依次 100/150/200 条（每次 84–86 ms，均命中 SQLite），200 条时按钮消失；刷新后自动恢复曲库页签与查询，50 条 + 加载更多恢复用时 412 ms；清空输入出现「最近搜索：晴天」chip，点击回填搜索，点击「清除」后 chip 与服务端历史接口均为空；`pageErrors` 为空。
   - `cargo test --workspace`：core 152 passed / 10 ignored（新增 db 测试 6 个）、mux 17、server 22（新增 SQLite 歌词/搜索缓存/分页聚合/历史测试 4 个）、app 6，0 failed；`npm run build` 通过；新增/修改代码 clippy 无告警。
 - **未闭环 / 取舍**：`library.tsx` 仍保留 `amdl_library_cache_v1`（首屏直出优化）与 `amdl_lyrics_v1`（歌词预取），服务端 SQLite 已成为权威持久层；两处前端缓存仅作加速，后续可逐步移除。搜索缓存按查询+storefront 累积，暂无容量上限/淘汰（历史仅保留 50 条）。
+
+## 13. 账号状态快照：启动即显示已登录（同日第五轮）
+
+- **问题**：每次冷启动打开应用，账号区先显示「未登录 / 正在检查…」并等待 1 次 Apple Music 上游校验（实测 ~0.6 s 以上），冷网络下更久；状态无法跨进程保持。
+- **SQLite 快照**（`rust/crates/amdl-core/src/db.rs`、`rust/crates/amdl-server/src/library.rs`）：
+  - `Store` 新增 `delete_meta(key)`；`meta` 表使用 `account_status` 键保存 `{"cookies_path", "checked_at", "payload"}`，`ACCOUNT_SNAPSHOT_TTL_SECS = 30 天`。
+  - 仅接受 **同一 cookies_path**、年龄在 `0..=TTL` 内、且 `logged_in == true` 的快照；命中时在响应中加 `cached: true`。鉴权失败（401/403）时同时清内存缓存与快照；`logout` 清 DB 快照、内存缓存、库内快照与 cookies 文件。
+- **读取顺序与单飞**：
+  - `Caches` 新增 `account_lock: Arc<tokio::sync::Mutex<()>>`，`account_status` 走 `单飞锁`，查询顺序为：内存缓存 → SQLite 快照（命中即返回 `cached:true` 并在后台 `tokio::spawn` 复验刷新）→ 实时校验上游。
+  - `warm_account` 在 `serve_listener` 启动与 `save_settings` 后预热（与 `warm_catalog_api` 并列），把首屏敏感路径提前。
+  - 前端 `service.tsx` 的 `AccountStatus` 增加 `cached?: boolean`；`cached:true` 时每 2.5 s 轮询一次直到拿到非 cached 的校验结果，期间账号区显示「正在检查登录状态…」；`account.checking` 文案保留。
+  - 登录成功写 `data_dir/apple-cookies.txt` 并 `settings.merge_and_save({ cookies_path })`。
+- **验证**：`cargo test --workspace` 通过；`amdl-core` db 测试（新增 `delete_meta` 往返）6 个、`amdl-server` library 测试 13 个（新增 `account_snapshot_only_serves_fresh_matching_signed_in_payload`）；真实服务冷启动 `/api/account` ~0.6 s 并写入快照，重启后首响应 0.00075 s 返回 `cached:true`。
+
+## 14. Apple Music 风格视觉重构（同日第六轮）
+
+- **目标**：把整个桌面端按 macOS Apple Music 的观感重塑（「只是多了下载功能的 Apple Music」），不改变功能、API 与状态逻辑，不引入新依赖。
+- **设计系统**（重写 `src/frontend/app/globals.css`，约 2200 行）：
+  - Tokens：`--accent:#fa2d48`、`--content-bg`（亮 #fff / 暗 #171719）、毛玻璃 `--sidebar-bg/--dock-bg/--drawer-bg`、语义色（暗 `#30d158/#ff9f0a/#ff453a`，亮主题加深为 `#1d8f3e/#b25000/#d70015` 以保证小字对比度）、控件/分段控件/滑轨变量；`color-scheme` 与 `@media (prefers-reduced-transparency)` / `(prefers-reduced-motion)` 适配。
+  - 外壳：`.am-shell/.am-body/.am-main/.am-page-host/.content-surface/.page-wrap(.is-narrow)`；`layout.tsx` 移除 Geist，改为系统字体栈（-apple-system / SF Pro / PingFang SC），`user-select:none`，标题 `Apple Music`。
+  - 组件类：药丸按钮 `.btn-primary/.btn-secondary/.btn-sm/.icon-btn/.link-btn`；36 px 圆角输入 `.input/select.input`；16 px 复选框；`.segmented`；iOS 风格 `.switch`（`role="switch" aria-checked`，开态 accent 轨道）；`.badge-*`；`.panel/.card/.empty-state/.skeleton`。
+  - 各页 hero：`.hero/.hero-art`（红/蓝/橙/紫/灰渐变 `art-red/blue/orange/purple/gray`）+ `.eyebrow + .page-title/.hero-title + .hero-sub + .hero-actions + .hero-side`；侧边栏重构为毛玻璃分组导航（媒体资料库 / 下载），底部账号芯片 `.account-chip`（头像、Apple ID / 未登录、店与订阅状态）、中/EN 分段、主题按钮与版本行。
+  - 资料库：搜索框 + 排序 + 方向按钮；自适应列宽 `--song-cols`（1020 px 隐藏专辑列、800 px 隐藏艺人列）；行内 `.art-button` 悬停播放/当前行 `.equalizer` + `data-current` 高亮；骨架屏 `.table-skeleton`；曲库搜索页签使用蓝色 hero 与最近搜索 `chip-btn`。
+  - 下载 / 队列 / 设置：`.download-grid` 双列卡片、`.tag-input` chip 输入；`.task-card` 状态图标（running/pending/completed/failed 各色 `data-status`）、进度条、可展开日志（`maxHeight` 过渡 + `.log-panel`）；`.settings-card/.settings-row`、`.settings-advanced-summary` 详情展开、`DepRow` 依赖检查状态与安装指南页（`.install-grid` 三列）。
+  - 播放器与歌词：底部全宽毛玻璃 `.player-dock`（主题色渐变 `.player-dock-bg`）、`.player-play-btn`、`input.progress-range` 用 `--range-pct` 线性渐变填充；歌词抽屉 `.lyrics-drawer`（近不透明背景 + 顶部主题色 `.lyrics-glow` + `.lyrics-hero` 曲目信息）、逐句高亮 `.lyrics-line.is-sync.is-active` 与自动居中滚动保持。
+  - Toast 改为 macOS 通知样式（`.toast-stack/.toast-bubble` + `@keyframes toast-in`）；新增依赖安装指南页样式。
+- **修复：水合不一致（React #418）**：
+  - 原因 1：`ThemeProvider`/`I18nProvider` 在 `useState` 初始化时读取 `localStorage`，第二次启动首屏与静态 HTML 不一致；改为服务端默认值（`dark`/`zh`）首屏渲染，挂载后再从 `localStorage` 与 `/api/settings` 恢复；`layout.tsx` 增加首屏前内联脚本预设 `data-theme` 防止闪色。
+  - 原因 2：`library.tsx` 首屏直接渲染 `amdl_library_cache_v1` 缓存；改为挂载后再展示缓存（`useIsoLayoutEffect` 门控 + 与 SSR 一致的骨架占位）。
+- **验证**：
+  - `npm run build`（Next 16 静态导出）通过；`cargo test --workspace` 通过（core 152 / 10 ignored、mux 17、server 23、app 23 等，0 failed）。
+  - 无头 Chrome（CDP，1440×900）检查浅色/深色、中/英文、已登录/未登出全页面（资料库、曲库搜索、下载、队列、设置、安装指南、播放器、歌词抽屉）：控制台零异常、无横向溢出；重新载入多次无 hydration 报错。
+  - 重新 `tauri build` 并用 `ditto` 覆盖安装 `/Applications/Apple Music Downloader.app`。

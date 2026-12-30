@@ -51,24 +51,32 @@ export default function Page() {
 
   return (
     <PlayerProvider>
-      {active === "how-to-install" ? (
-        <div className="flex h-screen w-screen overflow-hidden" style={{ background: "var(--background)", color: "var(--foreground)" }}>
+      <div className="am-shell">
+        {active === "how-to-install" ? (
           <HowToInstallDependencies onBack={() => setActive("settings")} />
-        </div>
-      ) : (
-        <div className="flex h-screen overflow-hidden" style={{ background: "var(--background)", color: "var(--foreground)" }}>
-          <Sidebar active={active} onNavigate={(id) => setActive(id as PageId)} />
-          <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {active === "download" && <Download onNavigate={(id) => setActive(id as PageId)} />}
-              {active === "library" && <Library onNavigate={(id) => setActive(id as PageId)} />}
-              {active === "queue" && <Queue />}
-              {active === "settings" && <Settings onNavigate={(id) => setActive(id as PageId)} />}
+        ) : (
+          <>
+            <div className="am-body">
+              <Sidebar active={active} onNavigate={(id) => setActive(id as PageId)} />
+              <main className="am-main">
+                <div className="am-page-host">
+                  {active === "download" && (
+                    <Download onNavigate={(id) => setActive(id as PageId)} />
+                  )}
+                  {active === "library" && (
+                    <Library onNavigate={(id) => setActive(id as PageId)} />
+                  )}
+                  {active === "queue" && <Queue />}
+                  {active === "settings" && (
+                    <Settings onNavigate={(id) => setActive(id as PageId)} />
+                  )}
+                </div>
+              </main>
             </div>
             <PlayerBar />
-          </main>
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </PlayerProvider>
   );
 }

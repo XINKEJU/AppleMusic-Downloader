@@ -1,9 +1,62 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { useTasks, useCancelTask, useTaskLogs, useItemProgress, statusColor, type ItemProgress } from "../service";
+import { useTasks, useCancelTask, useTaskLogs, useItemProgress, type ItemProgress } from "../service";
 import { useI18n } from "../i18n";
 import type { TaskInfo } from "../service";
+
+function statusIcon(status: string) {
+  if (status === "running") {
+    return (
+      <svg className="spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+        <path d="M21 12a9 9 0 11-6.22-8.56" />
+      </svg>
+    );
+  }
+  if (status === "pending") {
+    return (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="9" />
+        <polyline points="12 7 12 12 15.5 14" />
+      </svg>
+    );
+  }
+  if (status === "completed") {
+    return (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+        <polyline points="4.5 12.5 9.5 17.5 19.5 7" />
+      </svg>
+    );
+  }
+  if (status === "failed") {
+    return (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+        <line x1="6" y1="6" x2="18" y2="18" />
+        <line x1="18" y1="6" x2="6" y2="18" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+      <line x1="6" y1="12" x2="18" y2="12" />
+    </svg>
+  );
+}
+
+function statusBadgeStyle(status: string): React.CSSProperties | undefined {
+  if (status === "failed") {
+    return { background: "rgba(255, 69, 58, 0.14)", color: "var(--danger)" };
+  }
+  return undefined;
+}
+
+function statusBadgeClass(status: string): string {
+  if (status === "running") return "badge-accent";
+  if (status === "completed") return "badge-success";
+  if (status === "pending") return "badge-muted";
+  if (status === "cancelled") return "badge-muted";
+  return "";
+}
 
 export default function Queue() {
   const { t } = useI18n();
@@ -27,77 +80,68 @@ export default function Queue() {
     setExpanded((prev) => (prev === id ? null : id));
   }, []);
 
-  if (tasks.length === 0) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto content-surface">
-        <div
-          className="flex h-14 w-14 items-center justify-center rounded-2xl"
-          style={{
-            background: "var(--panel-bg)",
-            border: "1px solid var(--panel-border)",
-            boxShadow: "var(--panel-shadow)",
-            animation: "spring-in 0.5s var(--ease-spring-bounce) both",
-          }}
-        >
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--text-muted)" }}>
-            <line x1="8" y1="6" x2="21" y2="6" />
-            <line x1="8" y1="12" x2="21" y2="12" />
-            <line x1="8" y1="18" x2="21" y2="18" />
-            <line x1="3" y1="6" x2="3.01" y2="6" />
-            <line x1="3" y1="12" x2="3.01" y2="12" />
-            <line x1="3" y1="18" x2="3.01" y2="18" />
-          </svg>
-        </div>
-        <p className="mt-4 text-[12px]" style={{ color: "var(--text-muted)", animation: "fade-in-up 0.4s var(--ease-spring) 0.1s both" }}>{t("queue.empty")}</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto content-surface">
-      <div className="mx-auto w-full max-w-[680px] px-6 py-6">
-        {/* Header */}
-        <div className="page-header mb-4">
-          <div>
-            <div className="eyebrow mb-1.5">AMDL</div>
-            <h2 className="page-title">{t("queue.title")}</h2>
-            <p className="page-subtitle">
-              {t("queue.count", { count: tasks.length })}
+    <div className="content-surface">
+      <div className="page-wrap is-narrow">
+        <section className="hero">
+          <div className="hero-art art-orange">
+            <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v9" />
+              <polyline points="8 12.5 12 16.5 16 12.5" />
+            </svg>
+          </div>
+          <div className="hero-meta">
+            <div className="eyebrow mb-1.5">Apple Music</div>
+            <h1 className="hero-title">{t("queue.title")}</h1>
+            <p className="hero-sub">
+              {tasks.length > 0 ? `${t("queue.count", { count: tasks.length })} · ${t("queue.subtitle")}` : t("queue.subtitle")}
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-[10.5px]" style={{ color: "var(--text-dim)" }}>{t("queue.auto")}</span>
-            <button
-              onClick={() => setAutoRefresh(!autoRefresh)}
-              className={[
-                "relative h-[18px] w-[32px] shrink-0 rounded-full transition-colors duration-150",
-                autoRefresh ? "bg-[#ef4444]" : "bg-[var(--card-border)]",
-              ].join(" ")}
-            >
-              <span
-                className={[
-                  "absolute top-[2px] h-[14px] w-[14px] rounded-full bg-white transition-all duration-150 shadow-sm",
-                  autoRefresh ? "left-[16px]" : "left-[2px]",
-                ].join(" ")}
+          <div className="hero-side">
+            <div className="flex items-center gap-2.5">
+              <span className="text-[12.5px]" style={{ color: "var(--text-dim)" }}>
+                {t("queue.auto")}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoRefresh}
+                aria-label={t("queue.auto")}
+                className="switch"
+                onClick={() => setAutoRefresh(!autoRefresh)}
               />
-            </button>
+            </div>
           </div>
-        </div>
+        </section>
 
-        {/* Tasks list */}
-        <div className="space-y-2">
-          {tasks.map((task) => (
-            <TaskRowContainer
-              key={task.id}
-              task={task}
-              expanded={expanded === task.id}
-              onToggle={() => toggle(task.id)}
-              onCancel={() => cancelTask(task.id)}
-            />
-          ))}
-        </div>
-
-        <div className="h-4" />
+        {tasks.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-icon">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="8" y1="6" x2="21" y2="6" />
+                <line x1="8" y1="12" x2="21" y2="12" />
+                <line x1="8" y1="18" x2="21" y2="18" />
+                <line x1="3" y1="6" x2="3.01" y2="6" strokeWidth="2.4" />
+                <line x1="3" y1="12" x2="3.01" y2="12" strokeWidth="2.4" />
+                <line x1="3" y1="18" x2="3.01" y2="18" strokeWidth="2.4" />
+              </svg>
+            </div>
+            <p className="empty-title" style={{ fontSize: 16 }}>{t("queue.empty")}</p>
+          </div>
+        ) : (
+          <div className="queue-list">
+            {tasks.map((task) => (
+              <TaskRowContainer
+                key={task.id}
+                task={task}
+                expanded={expanded === task.id}
+                onToggle={() => toggle(task.id)}
+                onCancel={() => cancelTask(task.id)}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -181,28 +225,39 @@ function TaskRow({
   }, [logs]);
 
   return (
-    <div className="card">
+    <div className="task-card">
       {/* ── Header row ── */}
-      <button
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
         onClick={onToggle}
-        className="flex w-full items-center gap-3 px-4 py-3 text-left"
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onToggle();
+          }
+        }}
+        className="task-head"
       >
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="truncate text-[12px]" style={{ color: "var(--text-body)" }} title={task.urls.join(", ")}>
+        <span className="task-status-icon" data-status={task.status}>
+          {statusIcon(task.status)}
+        </span>
+        <div className="task-body">
+          <div className="flex items-center justify-between gap-3">
+            <p className="task-title" title={task.urls.join(", ")}>
               {task.urls[0] || task.id}
               {task.urls.length > 1 && ` (+${task.urls.length - 1})`}
             </p>
-            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-medium ${statusColor(task.status)}`}>
+            <span
+              className={`badge shrink-0 ${statusBadgeClass(task.status)}`}
+              style={statusBadgeStyle(task.status)}
+            >
               {t(`status.${task.status}`)}
             </span>
           </div>
           {parsing && (
-            <p
-              className="mt-1 truncate text-[10.5px]"
-              style={{ color: "var(--text-body)" }}
-              title={parsing.current_title}
-            >
+            <p className="task-meta" title={parsing.current_title}>
               {parsing.total === null
                 ? t("queue.parsing_playlist")
                 : t("queue.parsing_progress", { completed: parsing.completed, total: parsing.total })}
@@ -210,75 +265,61 @@ function TaskRow({
             </p>
           )}
           {itemProgress?.title && (
-            <p
-              className="mt-1 truncate text-[10.5px]"
-              style={{ color: "var(--text-muted)" }}
-              title={itemProgress.title}
-            >
+            <p className="task-meta" title={itemProgress.title}>
               {itemProgress.title}
               {itemProgress.percent != null && ` · ${Math.round(itemProgress.percent)}%`}
             </p>
           )}
           {pct > 0 && (
-            <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full" style={{ background: "var(--card-border)" }}>
-              <div
-                className={[
-                  "h-full transition-all duration-300",
-                  task.status === "completed" ? "bg-green-500" : "bg-blue-500",
-                ].join(" ")}
-                style={{ width: `${Math.round(pct * 100)}%` }}
-              />
+            <div
+              className={`task-progress${task.status === "completed" ? " is-done" : task.status === "failed" ? " is-failed" : ""}`}
+            >
+              <span style={{ width: `${Math.round(pct * 100)}%` }} />
             </div>
           )}
         </div>
 
         {isRunning ? (
           <button
+            type="button"
             onClick={(e) => { e.stopPropagation(); onCancel(); }}
-            className="shrink-0 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[10px] font-medium text-red-400 hover:bg-red-500/20"
+            className="task-cancel"
           >
             {t("queue.cancel")}
           </button>
-        ) : (
-          <div className="shrink-0 w-[48px]" />
-        )}
+        ) : null}
 
         <svg
-          width="12" height="12" viewBox="0 0 24 24"
-          fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-          className="shrink-0"
-          style={{
-            color: "var(--text-muted)",
-            transition: "transform 0.35s var(--ease-spring-bounce)",
-            transform: expanded ? "rotate(180deg)" : "rotate(0deg)",
-          }}
+          width="13" height="13" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"
+          className="task-chevron shrink-0"
+          style={{ transform: expanded ? "rotate(180deg)" : "rotate(0deg)" }}
         >
           <polyline points="6 9 12 15 18 9" />
         </svg>
-      </button>
+      </div>
 
       {/* ── Expanded: logs ── */}
       <div
-        className="overflow-hidden"
+        className="task-logs-wrap"
         style={{
-          transition: "max-height 0.4s var(--ease-spring), opacity 0.3s var(--ease-spring)",
-          maxHeight: expanded ? "400px" : "0px",
+          maxHeight: expanded ? 420 : 0,
           opacity: expanded ? 1 : 0,
         }}
       >
-        <div className="border-t px-4 py-3" style={{ borderColor: "var(--card-border)" }}>
+        <div className="task-logs">
           {logs && logs.length > 0 ? (
             <>
               <div className="mb-2 flex justify-end">
                 <button
                   onClick={handleCopyLogs}
-                  className="rounded px-2 py-0.5 text-[10px] font-medium transition-colors hover:bg-white/5"
-                  style={{ color: copied ? "#22c55e" : "var(--text-dim)" }}
+                  className="link-btn"
+                  style={{ color: copied ? "var(--success)" : undefined }}
                 >
-                  {copied ? "Copied" : "Copy"}
+                  {copied ? t("queue.copied") : t("queue.copy")}
                 </button>
               </div>
-              <div className="max-h-[300px] overflow-y-auto rounded p-3 font-mono text-[10.5px] leading-relaxed" style={{ background: "var(--log-bg)", color: "var(--log-text)" }}>
+              <div className="log-panel thin-scroll">
                 {logs.map((line, i) => (
                   <div key={i} className="break-all">
                     {line}
@@ -287,7 +328,9 @@ function TaskRow({
               </div>
             </>
           ) : (
-            <p className="py-2 text-center text-[11px]" style={{ color: "var(--text-muted)" }}>{t("queue.no_logs")}</p>
+            <p className="py-2 text-center text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+              {t("queue.no_logs")}
+            </p>
           )}
         </div>
       </div>

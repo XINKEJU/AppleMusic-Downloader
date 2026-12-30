@@ -6,8 +6,10 @@ import { apiUrl } from "./service";
 // ── 翻译键 ──────────────────────────────────────────────────
 
 const zh: Record<string, string> = {
-  "nav.download": "下载",
-  "nav.queue": "队列",
+  "sidebar.group.library": "媒体资料库",
+  "sidebar.group.downloads": "下载",
+  "nav.download": "新建下载",
+  "nav.queue": "下载队列",
   "nav.settings": "设置",
   "nav.language": "语言",
   "nav.theme": "主题",
@@ -226,11 +228,27 @@ const zh: Record<string, string> = {
   "download.login_and_fill": "Apple ID 登录",
   "download.section_output": "账号与输出",
   "download.section_format": "格式",
+  "library.col.title": "标题",
+  "library.col.artist": "艺人",
+  "library.col.album": "专辑",
+  "library.col.time": "时长",
+  "library.play_all": "播放全部",
+  "library.catalog_hero_title": "搜索 Apple Music",
+  "library.catalog_results_count": "找到 {count} 首歌曲",
+  "library.hero_empty_sub": "登录 Apple ID 后，你的 Apple Music 资料库会显示在这里",
+  "queue.subtitle": "查看下载、封装与解析进度",
+  "queue.copy": "复制",
+  "queue.copied": "已复制",
+  "settings.section.format": "编码与格式",
+  "settings.section.behavior": "下载行为",
+  "player.volume": "音量",
 };
 
 const en: Record<string, string> = {
-  "nav.download": "Download",
-  "nav.queue": "Queue",
+  "sidebar.group.library": "Library",
+  "sidebar.group.downloads": "Downloads",
+  "nav.download": "New Download",
+  "nav.queue": "Download Queue",
   "nav.settings": "Settings",
   "nav.language": "Language",
   "nav.theme": "Theme",
@@ -448,6 +466,20 @@ const en: Record<string, string> = {
   "download.login_and_fill": "Apple ID sign-in",
   "download.section_output": "Account & Output",
   "download.section_format": "Format",
+  "library.col.title": "Title",
+  "library.col.artist": "Artist",
+  "library.col.album": "Album",
+  "library.col.time": "Time",
+  "library.play_all": "Play All",
+  "library.catalog_hero_title": "Search Apple Music",
+  "library.catalog_results_count": "{count} songs found",
+  "library.hero_empty_sub": "Sign in with your Apple ID to see your Apple Music library here",
+  "queue.subtitle": "Track download, muxing and parsing progress",
+  "queue.copy": "Copy",
+  "queue.copied": "Copied",
+  "settings.section.format": "Codec & Format",
+  "settings.section.behavior": "Download Behavior",
+  "player.volume": "Volume",
 };
 
 const locales: Record<string, Record<string, string>> = { zh, en };
@@ -471,25 +503,38 @@ export function useI18n() {
 }
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const [locale, setLocale] = useState(() => {
-    if (typeof window !== "undefined") {
-      return localStorage.getItem("amdl_locale") || "zh";
-    }
-    return "zh";
-  });
+  // Always start from the server default so hydration matches; the stored
+  // locale is restored after mount, then the backend setting takes precedence.
+  const [locale, setLocale] = useState("zh");
 
-  // 启动时从后端恢复 locale（覆盖 localStorage）
+  // 启动时恢复 locale：先读 localStorage，再以后端设置为准
   useEffect(() => {
     if (typeof window === "undefined") return;
+    let cancelled = false;
+    try {
+      const raw = localStorage.getItem("amdl_locale");
+      if (raw === "zh" || raw === "en") setLocale(raw);
+    } catch {
+      /* ignore */
+    }
     fetch(apiUrl("/api/settings"))
       .then((r) => r.json())
       .then((data) => {
-        if (data?.language && data.language !== locale) {
-          setLocale(data.language === "zh-CN" ? "zh" : "en");
+        if (cancelled) return;
+        if (data?.language) {
+          const next = data.language === "zh-CN" ? "zh" : "en";
+          setLocale(next);
+          try {
+            localStorage.setItem("amdl_locale", next);
+          } catch {
+            /* ignore */
+          }
         }
       })
       .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const changeLocale = useCallback((l: string) => {

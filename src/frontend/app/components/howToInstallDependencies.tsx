@@ -95,50 +95,38 @@ export default function HowToInstallDependencies({ onBack }: { onBack: () => voi
   ];
 
   return (
-    <div className="flex h-full w-full flex-col overflow-y-auto">
-      {/* ── Header ── */}
-      <div className="flex shrink-0 items-center gap-4 border-b px-6 py-4" style={{ borderColor: "var(--card-border)" }}>
-        <button
-          onClick={onBack}
-          className="flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-white/5"
-          style={{ color: "var(--text-dim)" }}
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <line x1="18" y1="6" x2="6" y2="18" />
-            <line x1="6" y1="6" x2="18" y2="18" />
-          </svg>
-        </button>
-        <h2 className="text-[15px] font-medium" style={{ color: "var(--text-heading)" }}>
-          {t("install.title")}
-        </h2>
-      </div>
+    <div className="content-surface">
+      <div className="page-wrap is-narrow">
+        {/* ── Header ── */}
+        <div className="install-head">
+          <button
+            onClick={onBack}
+            className="icon-btn"
+            aria-label={t("install.back")} title={t("install.back")}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+          <h2 className="text-[19px] font-bold tracking-[-0.01em]" style={{ color: "var(--text-heading)" }}>
+            {t("install.title")}
+          </h2>
+        </div>
 
-      {/* ── Content ── */}
-      <div className="mx-auto w-full max-w-[640px] px-8 py-6 space-y-8">
+        {/* ── Content ── */}
         {deps.map((dep) => (
-          <div key={dep.name}>
-            <h3 className="mb-1 text-[14px] font-semibold" style={{ color: "var(--text-heading)" }}>
-              {dep.name}
-            </h3>
-            <p className="mb-3 text-[12px]" style={{ color: "var(--text-dim)" }}>
-              {dep.desc}
-            </p>
-            <div className="grid grid-cols-3 gap-4">
+          <section key={dep.name} className="install-dep">
+            <h3 className="install-dep-name">{dep.name}</h3>
+            <p className="install-dep-desc">{dep.desc}</p>
+            <div className="install-grid">
               {dep.platforms.map((p) => (
-                <div
-                  key={p.os}
-                  className="rounded-lg p-4"
-                  style={{ background: "var(--card-bg)", border: "1px solid var(--card-border)" }}
-                >
-                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.04em]" style={{ color: "var(--text-dim)" }}>
-                    {p.os}
-                  </div>
-                  <ol className="space-y-1.5" style={{ color: "var(--text-body)" }}>
+                <div key={p.os} className="install-platform">
+                  <div className="install-os">{p.os}</div>
+                  <ol className="install-steps">
                     {p.steps.map((step, i) => (
-                      <li key={i} className="flex gap-2 text-[11.5px] leading-relaxed">
-                        <span className="shrink-0 font-medium" style={{ color: "var(--text-muted)" }}>
-                          {i + 1}.
-                        </span>
+                      <li key={i} className="install-step">
+                        <span className="install-step-num">{i + 1}.</span>
                         <span>{step}</span>
                       </li>
                     ))}
@@ -146,16 +134,11 @@ export default function HowToInstallDependencies({ onBack }: { onBack: () => voi
                 </div>
               ))}
             </div>
-          </div>
+          </section>
         ))}
 
         {/* ── Verify hint ── */}
-        <div
-          className="rounded-lg p-4 text-[12px]"
-          style={{ background: "var(--card-bg)", border: "1px solid var(--card-border)", color: "var(--text-dim)" }}
-        >
-          {t("install.verify")}
-        </div>
+        <div className="install-verify">{t("install.verify")}</div>
       </div>
     </div>
   );

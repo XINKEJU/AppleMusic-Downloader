@@ -142,72 +142,69 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   };
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto content-surface">
-      <div className="mx-auto w-full max-w-[560px] px-7 py-6">
-
-        <div className="page-header mb-5">
-          <div>
-            <div className="eyebrow mb-1.5">AMDL</div>
-            <h2 className="page-title">{t("settings.title")}</h2>
-            <p className="page-subtitle">{t("settings.subtitle")}</p>
+    <div className="content-surface">
+      <div className="page-wrap is-narrow">
+        <section className="hero">
+          <div className="hero-art art-gray">
+            <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z" />
+            </svg>
           </div>
-        </div>
+          <div className="hero-meta">
+            <div className="eyebrow mb-1.5">Apple Music</div>
+            <h1 className="hero-title">{t("settings.title")}</h1>
+            <p className="hero-sub">{t("settings.subtitle")}</p>
+          </div>
+        </section>
 
         {/* ══════ Auto-download progress banner ══════ */}
         {activeDownloads.length > 0 && (
-          <section className="mb-6 animate-fade-in-up">
-            <div className="card px-4 py-3.5">
-              <div className="mb-2.5 text-[12.5px] font-semibold" style={{ color: "var(--text-body)" }}>
-                {t("settings.dep_downloading")}
-              </div>
-              {activeDownloads.map(([name, st]) => (
-                <div key={name} className="mb-2.5 last:mb-0">
-                  <div className="flex items-center justify-between text-[11px] mb-1.5" style={{ color: "var(--text-dim)" }}>
-                    <span className="font-medium">{name}</span>
-                    <span className="tabular-nums">
-                      {st.status === "winget" ? t("settings.dep_installing") : `${Math.round(st.progress)}%`}
-                    </span>
-                  </div>
-                  <div className="h-1.5 w-full rounded-full overflow-hidden" style={{ background: "var(--card-border)" }}>
-                    <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: st.status === "winget" ? "50%" : `${st.progress}%`,
-                        background: st.status === "winget" ? "#6366f1" : "#ef4444",
-                        transition: "width 0.6s var(--ease-spring)",
-                      }}
-                    />
-                  </div>
-                  <div className="mt-0.5 text-[9.5px]" style={{ color: "var(--text-muted)" }}>
-                    {statusLabel(st)}
-                  </div>
-                </div>
-              ))}
+          <section className="settings-banner animate-fade-in-up">
+            <div className="text-[13px] font-semibold" style={{ color: "var(--text-heading)" }}>
+              {t("settings.dep_downloading")}
             </div>
+            {activeDownloads.map(([name, st]) => (
+              <div key={name}>
+                <div className="mb-1.5 flex items-center justify-between text-[12px]" style={{ color: "var(--text-dim)" }}>
+                  <span className="font-semibold">{name}</span>
+                  <span className="tabular-nums">
+                    {st.status === "winget" ? t("settings.dep_installing") : `${Math.round(st.progress)}%`}
+                  </span>
+                </div>
+                <div className="dep-progress">
+                  <span style={{ width: st.status === "winget" ? "50%" : `${st.progress}%` }} />
+                </div>
+                <div className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  {statusLabel(st)}
+                </div>
+              </div>
+            ))}
           </section>
         )}
 
         {/* ══════ Failed downloads notice ══════ */}
         {failedDownloads.length > 0 && activeDownloads.length === 0 && (
-          <section className="mb-6 animate-fade-in-up">
-            <div className="card px-4 py-3.5" style={{ borderColor: "rgba(239,68,68,0.2)" }}>
-              <div className="mb-1 text-[12.5px] font-semibold" style={{ color: "#ef4444" }}>
-                {t("settings.dep_failed_title")}
+          <section
+            className="settings-banner animate-fade-in-up"
+            style={{ borderColor: "rgba(255, 69, 58, 0.3)" }}
+          >
+            <div className="text-[13px] font-semibold" style={{ color: "var(--danger)" }}>
+              {t("settings.dep_failed_title")}
+            </div>
+            {failedDownloads.map(([name, st]) => (
+              <div key={name} className="text-[12px]" style={{ color: "var(--text-dim)" }}>
+                {name}: {st.error || t("settings.dep_failed_unknown")}
               </div>
-              {failedDownloads.map(([name, st]) => (
-                <div key={name} className="text-[11px]" style={{ color: "var(--text-dim)" }}>
-                  {name}: {st.error || t("settings.dep_failed_unknown")}
-                </div>
-              ))}
-              <div className="mt-2 text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                {t("settings.dep_failed_hint")}
-              </div>
+            ))}
+            <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+              {t("settings.dep_failed_hint")}
             </div>
           </section>
         )}
 
         {/* ══════ Codec & Format ══════ */}
-        <Section title="Codec & Format">
+        <Section title={t("settings.section.format")}>
           <Row label={t("settings.codec")}>
             <select className="input" value={form.codec_song} onChange={(e) => set("codec_song", e.target.value)}>
               <option value="aac-web">AAC (web)</option>
@@ -255,33 +252,23 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
         </Section>
 
         {/* ══════ Toggles ══════ */}
-        <Section title="">
-          <div className="card">
-            <ToggleRow label={t("settings.overwrite")} checked={form.overwrite} onChange={(v) => set("overwrite", v)} />
-            <ToggleRow label={t("settings.save_cover")} checked={form.save_cover} onChange={(v) => set("save_cover", v)} />
-            <ToggleRow label={t("settings.save_playlist")} checked={form.save_playlist} onChange={(v) => set("save_playlist", v)} />
-            <ToggleRow label={t("settings.no_synced_lyrics")} checked={form.no_synced_lyrics} onChange={(v) => set("no_synced_lyrics", v)} />
-            <ToggleRow label={t("settings.synced_lyrics_only")} checked={form.synced_lyrics_only} onChange={(v) => set("synced_lyrics_only", v)} />
-          </div>
+        <Section title={t("settings.section.behavior")}>
+          <ToggleRow label={t("settings.overwrite")} checked={form.overwrite} onChange={(v) => set("overwrite", v)} />
+          <ToggleRow label={t("settings.save_cover")} checked={form.save_cover} onChange={(v) => set("save_cover", v)} />
+          <ToggleRow label={t("settings.save_playlist")} checked={form.save_playlist} onChange={(v) => set("save_playlist", v)} />
+          <ToggleRow label={t("settings.no_synced_lyrics")} checked={form.no_synced_lyrics} onChange={(v) => set("no_synced_lyrics", v)} />
+          <ToggleRow label={t("settings.synced_lyrics_only")} checked={form.synced_lyrics_only} onChange={(v) => set("synced_lyrics_only", v)} />
         </Section>
 
         {/* ══════ Advanced ══════ */}
-        <details className="group mb-8">
-          <summary
-            className="mb-2 cursor-pointer text-[10.5px] font-semibold tracking-[0.05em] uppercase select-none"
-            style={{
-              color: "var(--text-dim)",
-              transition: "color 0.2s var(--ease-spring)",
-            }}
-          >
-            <span className="group-open:text-[var(--text-body)]">
-              {t("settings.advanced")}
-            </span>
+        <details className="settings-section">
+          <summary className="settings-advanced-summary">
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="9 6 15 12 9 18" />
+            </svg>
+            {t("settings.advanced")}
           </summary>
-          <div
-            className="card animate-fade-in-up"
-            style={{ animationDuration: "0.3s" }}
-          >
+          <div className="settings-card animate-fade-in-up" style={{ animationDuration: "0.25s" }}>
             <DepRow
               label={t("settings.ffmpeg_path")}
               value={form.ffmpeg_path}
@@ -344,10 +331,10 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
         </details>
 
         {/* ══════ Actions ══════ */}
-        <div className="flex flex-col gap-2.5 mt-6">
+        <div className="mt-6 flex flex-col gap-2.5">
           <button
-            className="btn-secondary w-full py-[9px] text-[12px] font-medium"
-            style={{ borderRadius: 9 }}
+            className="btn-secondary w-full"
+            style={{ height: 40 }}
             onClick={() => onNavigate?.("how-to-install")}
           >
             {t("settings.how_to_install")}
@@ -362,22 +349,18 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="mb-6">
-      {title && (
-        <div className="mb-1.5 text-[10.5px] font-semibold tracking-[0.05em] uppercase" style={{ color: "var(--text-dim)" }}>
-          {title}
-        </div>
-      )}
-      <div className="card">{children}</div>
+    <section className="settings-section">
+      {title && <div className="settings-section-title">{title}</div>}
+      <div className="settings-card">{children}</div>
     </section>
   );
 }
 
 function Row(props: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-      <span className="text-[12.5px] font-medium" style={{ color: "var(--text-body)" }}>{props.label}</span>
-      <div className="w-[180px] shrink-0">{props.children}</div>
+    <div className="settings-row">
+      <span className="settings-label">{props.label}</span>
+      <div className="settings-control">{props.children}</div>
     </div>
   );
 }
@@ -388,22 +371,16 @@ function ToggleRow(props: {
   onChange: (v: boolean) => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-      <span className="text-[12.5px] font-medium" style={{ color: "var(--text-body)" }}>{props.label}</span>
+    <div className="settings-row">
+      <span className="settings-label">{props.label}</span>
       <button
+        type="button"
         role="switch"
         aria-checked={props.checked}
+        aria-label={props.label}
         onClick={() => props.onChange(!props.checked)}
-        className="relative h-[22px] w-[40px] shrink-0 rounded-full border-0 outline-none transition-colors duration-150 cursor-pointer"
-        style={{
-          background: props.checked ? "#ef4444" : "var(--card-border)",
-        }}
-      >
-        <span
-          className="absolute top-[3px] h-[16px] w-[16px] rounded-full bg-white transition-all duration-150 shadow-sm"
-          style={{ left: props.checked ? "21px" : "3px" }}
-        />
-      </button>
+        className="switch"
+      />
     </div>
   );
 }
@@ -418,18 +395,14 @@ function DepRow(props: {
   onBrowse?: () => void;
 }) {
   const { t } = useI18n();
-  const statusIcon = props.dep
-    ? props.dep.found ? "✓" : "✗"
-    : null;
-  const statusColor = props.dep
-    ? props.dep.found ? "#22c55e" : "#ef4444"
-    : undefined;
+  const found = props.dep?.found;
+  const statusColor = props.dep ? (found ? "var(--success)" : "var(--danger)") : undefined;
   const showCheck = props.dep !== null;
 
   return (
-    <div className="px-4 py-2.5">
-      <div className="flex items-center gap-2">
-        <span className="text-[12.5px] font-medium shrink-0" style={{ color: "var(--text-body)", minWidth: 48 }}>{props.label}</span>
+    <div className="settings-dep">
+      <div className="settings-dep-row">
+        <span className="settings-dep-label" title={props.label}>{props.label}</span>
         <input
           type="text"
           className="input flex-1 min-w-0"
@@ -439,23 +412,19 @@ function DepRow(props: {
         />
         {props.dep ? (
           <span
+            className="w-5 shrink-0 text-center font-semibold"
             style={{
               color: statusColor,
               fontSize: 15,
-              fontWeight: 600,
-              width: 20,
-              textAlign: "center",
-              transition: "transform 0.3s var(--ease-spring-bounce)",
               display: props.checking ? "none" : "inline",
             }}
           >
-            {statusIcon}
+            {found ? "✓" : "✗"}
           </span>
         ) : null}
         {showCheck ? (
           <button
-            className="btn-secondary text-[10.5px] whitespace-nowrap px-2.5 py-1"
-            style={{ borderRadius: 6 }}
+            className="btn-sm shrink-0"
             disabled={props.checking}
             onClick={props.onCheck}
           >
@@ -463,18 +432,14 @@ function DepRow(props: {
           </button>
         ) : null}
         {props.onBrowse ? (
-          <button
-            className="btn-secondary text-[10.5px] whitespace-nowrap px-2.5 py-1"
-            style={{ borderRadius: 6 }}
-            onClick={props.onBrowse}
-          >
+          <button className="btn-sm shrink-0" onClick={props.onBrowse}>
             {t("settings.browse")}
           </button>
         ) : null}
       </div>
       {props.dep && (
-        <div className="mt-1 text-[10px] ml-[52px]" style={{ color: statusColor }}>
-          {props.dep.found
+        <div className="mt-1.5 text-[11.5px]" style={{ color: statusColor, paddingLeft: 150 }}>
+          {found
             ? (props.dep.version || props.dep.path || props.dep.name)
             : t("settings.not_found", { name: props.dep.name })}
         </div>

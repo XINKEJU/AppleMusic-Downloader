@@ -55,27 +55,20 @@ export default function TagInput({ value, onChange, placeholder }: TagInputProps
   };
 
   return (
-    <div
-      className="input flex min-h-[74px] cursor-text flex-wrap items-start gap-1.5 py-2.5 content-start"
-      onClick={handleContainerClick}
-    >
+    <div className="tag-input" onClick={handleContainerClick}>
       {tags.map((tag, i) => (
-        <span
-          key={`${tag}-${i}`}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] transition-colors"
-          style={{ background: "var(--card-border)", color: "var(--text-body)" }}
-        >
+        <span key={`${tag}-${i}`} className="tag-chip">
           <span className="max-w-[260px] truncate">{tag}</span>
           <button
             type="button"
+            aria-label="remove"
             onClick={(e) => {
               e.stopPropagation();
               remove(i);
             }}
-            className="ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-white/10 hover:text-foreground"
-            style={{ color: "var(--text-muted)" }}
+            className="tag-chip-remove"
           >
-            <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
@@ -84,8 +77,7 @@ export default function TagInput({ value, onChange, placeholder }: TagInputProps
       ))}
       <input
         ref={inputRef}
-        className="min-w-[120px] flex-1 bg-transparent py-0.5 text-[12.5px] outline-none placeholder:text-[var(--text-muted)]"
-        style={{ color: "var(--foreground)" }}
+        className="tag-input-field"
         placeholder={tags.length === 0 ? placeholder : ""}
         value={input}
         onChange={(e) => setInput(e.target.value)}

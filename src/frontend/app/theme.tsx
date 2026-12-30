@@ -22,31 +22,49 @@ export function useTheme() {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>(() => {
-    if (typeof window !== "undefined") {
-      return (localStorage.getItem("amdl_theme") as Theme) || "dark";
-    }
-    return "dark";
-  });
+  // Always start from the server default so hydration matches; the stored
+  // preference is applied after mount (the inline script in layout.tsx
+  // already sets `data-theme` before first paint to avoid a flash).
+  const [theme, setThemeState] = useState<Theme>("dark");
 
-  // 启动时从后端恢复 theme
+  // 启动时恢复 theme：先读 localStorage，再以后端设置为准
   useEffect(() => {
     if (typeof window === "undefined") return;
+    let stored: Theme = "dark";
+    try {
+      const raw = localStorage.getItem("amdl_theme");
+      if (raw === "light" || raw === "dark") stored = raw;
+    } catch {
+      /* ignore */
+    }
+    setThemeState(stored);
+    let cancelled = false;
     fetch(apiUrl("/api/settings"))
       .then((r) => r.json())
       .then((data) => {
-        if (data?.theme && data.theme !== theme) {
+        if (cancelled) return;
+        if (data?.theme === "light" || data?.theme === "dark") {
           setThemeState(data.theme);
-          localStorage.setItem("amdl_theme", data.theme);
+          try {
+            localStorage.setItem("amdl_theme", data.theme);
+          } catch {
+            /* ignore */
+          }
         }
       })
       .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const setTheme = useCallback((t: Theme) => {
     setThemeState(t);
-    localStorage.setItem("amdl_theme", t);
+    try {
+      localStorage.setItem("amdl_theme", t);
+    } catch {
+      /* ignore */
+    }
     fetch(apiUrl("/api/settings"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },

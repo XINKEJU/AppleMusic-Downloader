@@ -82,18 +82,7 @@ function ToastContainer({
   if (toasts.length === 0) return null;
 
   return (
-    <div
-      style={{
-        position: "fixed",
-        top: 16,
-        right: 16,
-        zIndex: 9999,
-        display: "flex",
-        flexDirection: "column",
-        gap: 8,
-        pointerEvents: "none",
-      }}
-    >
+    <div className="toast-stack">
       {toasts.map((t) => (
         <ToastBubble key={t.id} item={t} onDismiss={onDismiss} />
       ))}
@@ -109,12 +98,6 @@ const ICONS: Record<ToastType, string> = {
   info: "i",
 };
 
-const ACCENT: Record<ToastType, string> = {
-  success: "#22c55e",
-  error:   "#ef4444",
-  info:    "#60a5fa",
-};
-
 function ToastBubble({
   item,
   onDismiss,
@@ -122,73 +105,16 @@ function ToastBubble({
   item: ToastItem;
   onDismiss: (id: number) => void;
 }) {
-  const accent = ACCENT[item.type];
-
   return (
-    <div
-      style={{
-        pointerEvents: "auto",
-        display: "flex",
-        alignItems: "flex-start",
-        gap: 10,
-        minWidth: 240,
-        maxWidth: 360,
-        padding: "10px 14px",
-        borderRadius: 10,
-        background: "var(--card-bg)",
-        border: `1px solid ${accent}33`,
-        boxShadow: `0 4px 20px rgba(0,0,0,0.25), 0 0 0 1px ${accent}22`,
-        backdropFilter: "blur(12px)",
-        animation: "toast-in 0.28s var(--ease-spring-bounce) both",
-      }}
-    >
-      {/* icon */}
-      <span
-        style={{
-          flexShrink: 0,
-          width: 18,
-          height: 18,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          borderRadius: "50%",
-          background: `${accent}22`,
-          color: accent,
-          fontSize: 10,
-          fontWeight: 700,
-          marginTop: 1,
-        }}
-      >
+    <div className="toast-bubble" data-type={item.type} role="status">
+      <span className="toast-icon" aria-hidden="true">
         {ICONS[item.type]}
       </span>
-
-      {/* message */}
-      <span
-        style={{
-          flex: 1,
-          fontSize: 12,
-          lineHeight: 1.5,
-          color: "var(--text-body)",
-          wordBreak: "break-word",
-        }}
-      >
-        {item.message}
-      </span>
-
-      {/* close */}
+      <span className="toast-msg">{item.message}</span>
       <button
+        className="toast-close"
+        aria-label="Dismiss"
         onClick={() => onDismiss(item.id)}
-        style={{
-          flexShrink: 0,
-          background: "none",
-          border: "none",
-          cursor: "pointer",
-          color: "var(--text-muted)",
-          fontSize: 14,
-          lineHeight: 1,
-          padding: 0,
-          marginTop: 1,
-        }}
       >
         ×
       </button>
