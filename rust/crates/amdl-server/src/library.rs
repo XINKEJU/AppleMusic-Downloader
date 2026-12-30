@@ -179,7 +179,7 @@ fn decode_account_snapshot(raw: &str, key: &str, now: i64) -> Option<Value> {
     }
     let checked_at = snapshot.get("checked_at").and_then(Value::as_i64)?;
     let age = now.checked_sub(checked_at)?;
-    if age < 0 || age > ACCOUNT_SNAPSHOT_TTL_SECS {
+    if !(0..=ACCOUNT_SNAPSHOT_TTL_SECS).contains(&age) {
         return None;
     }
     let mut payload = snapshot.get("payload")?.clone();
@@ -953,11 +953,7 @@ pub async fn export_library(
     let selected = songs_for_export(&loaded.songs, req.ids.as_deref());
     let content = export_songs(&selected, format);
 
-    let target = if std::path::Path::new(raw_path).is_absolute() {
-        PathBuf::from(raw_path)
-    } else {
-        paths::data_dir().join(raw_path)
-    };
+    let target = paths::resolve_user_path(raw_path, &paths::data_dir());
     if let Some(parent) = target.parent() {
         if let Err(err) = std::fs::create_dir_all(parent) {
             return declined(

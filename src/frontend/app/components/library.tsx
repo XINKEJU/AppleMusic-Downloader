@@ -19,176 +19,37 @@ import {
   logoutAppleId,
   searchCatalog,
   storefrontName,
-  tauriInvoke,
   useSubmitTask,
   type AccountStatus,
   type CatalogHistoryItem,
   type FormState,
   type LibrarySong,
 } from "../service";
-import { useFolderActions } from "../desktop";
+import { pickSavePath, useFolderActions } from "../desktop";
+import {
+  CATALOG_PAGE_SIZE,
+  LIB_CACHE_KEY,
+  PAGE_SIZE,
+  VIEW_KEY,
+  canDownload,
+  fmtTime,
+  isSortKey,
+  readLibraryCache,
+  readView,
+  writeLibraryCache,
+  type Mode,
+  type LibraryCache,
+  type SavedView,
+  type SortDir,
+  type SortKey,
+} from "../libraryUtils";
 import { ExportIcon } from "./icons";
-
-type SortKey = "default" | "title" | "artist" | "album" | "duration";
-type SortDir = "asc" | "desc";
-type Mode = "library" | "catalog";
-
-const PAGE_SIZE = 100;
-/** Songs requested per catalog search page (server fetches 25-item Apple chunks). */
-const CATALOG_PAGE_SIZE = 50;
-const VIEW_KEY = "amdl_library_view_v1";
-const LIB_CACHE_KEY = "amdl_library_cache_v1";
-const SORT_KEYS: SortKey[] = ["default", "title", "artist", "album", "duration"];
-
-interface SavedView {
-  mode?: Mode;
-  search?: string;
-  catalogQuery?: string;
-  sortBy?: SortKey;
-  sortDir?: SortDir;
-  selected?: string[];
-  catalogSelected?: string[];
-}
-
-function readView(): SavedView {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = localStorage.getItem(VIEW_KEY);
-    if (!raw) return {};
-    const data = JSON.parse(raw) as SavedView;
-    return data && typeof data === "object" ? data : {};
-  } catch {
-    return {};
-  }
-}
-
-interface LibraryCache {
-  songs: LibrarySong[];
-  storefront: string;
-}
-
-/** Last successfully loaded library, shown instantly on next visit. */
-function readLibraryCache(): LibraryCache | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = localStorage.getItem(LIB_CACHE_KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw) as Partial<LibraryCache>;
-    if (!Array.isArray(data.songs)) return null;
-    return { songs: data.songs, storefront: typeof data.storefront === "string" ? data.storefront : "" };
-  } catch {
-    return null;
-  }
-}
-
-function writeLibraryCache(cache: LibraryCache) {
-  try {
-    localStorage.setItem(LIB_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    /* quota exceeded — in-memory list still works */
-  }
-}
-
-function isSortKey(value: unknown): value is SortKey {
-  return typeof value === "string" && (SORT_KEYS as string[]).includes(value);
-}
-
-function fmtTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-function canDownload(song: LibrarySong): boolean {
-  return !!(song.catalog_id && song.url);
-}
-
-const ART_GRADIENTS = [
-  "linear-gradient(145deg, #ff6482 0%, #fa233b 56%, #c20f2b 100%)",
-  "linear-gradient(145deg, #ffb340 0%, #ff7a1a 56%, #d1430a 100%)",
-  "linear-gradient(145deg, #bf9bff 0%, #7c5cff 56%, #4f2fd6 100%)",
-  "linear-gradient(145deg, #64d2ff 0%, #0a84ff 56%, #0040dd 100%)",
-  "linear-gradient(145deg, #5eead4 0%, #14b8a6 56%, #0f766e 100%)",
-  "linear-gradient(145deg, #fbbf24 0%, #f59e0b 56%, #b45309 100%)",
-  "linear-gradient(145deg, #f472b6 0%, #db2777 56%, #9d174d 100%)",
-];
-
-function artGradient(song: LibrarySong): string {
-  const key = `${song.id}|${song.title}`;
-  let hash = 0;
-  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
-  return ART_GRADIENTS[hash % ART_GRADIENTS.length];
-}
-
-function SongArtwork({ song, size = 44 }: { song: LibrarySong; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  const showImg = !!song.artwork_url && !failed;
-  return (
-    <div
-      className="art-thumb"
-      style={{ width: size, height: size, background: showImg ? undefined : artGradient(song) }}
-    >
-      {showImg ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={song.artwork_url as string}
-          alt=""
-          loading="lazy"
-          className="h-full w-full object-cover"
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <span className="art-fallback">
-          <svg width={Math.round(size * 0.38)} height={Math.round(size * 0.38)} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9 18V5l12-2v13" />
-            <circle cx="6" cy="18" r="3" />
-            <circle cx="18" cy="16" r="3" />
-          </svg>
-        </span>
-      )}
-    </div>
-  );
-}
-
-function RowSkeleton({ rows = 6 }: { rows?: number }) {
-  return (
-    <section className="table-panel" aria-hidden="true">
-      {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} className="table-skeleton">
-          <div className="skeleton h-4 w-4" />
-          <div className="skeleton h-11 w-11" style={{ borderRadius: 9 }} />
-          <div className="space-y-2">
-            <div className="skeleton h-3 w-1/2" />
-            <div className="skeleton h-2.5 w-1/3" />
-          </div>
-          <div className="skeleton sk-artist h-3 w-2/3" />
-          <div className="skeleton sk-album h-3 w-2/3" />
-          <div className="skeleton h-3 w-8 justify-self-end" />
-        </div>
-      ))}
-    </section>
-  );
-}
-
-function HeroMusicGlyph() {
-  return (
-    <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M9 18V5l12-2v13" />
-      <circle cx="6" cy="18" r="3" />
-      <circle cx="18" cy="16" r="3" />
-    </svg>
-  );
-}
-
-function HeroSearchGlyph() {
-  return (
-    <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="11" cy="11" r="7" />
-      <line x1="21" y1="21" x2="16.65" y2="16.65" />
-    </svg>
-  );
-}
+import {
+  HeroMusicGlyph,
+  HeroSearchGlyph,
+  RowSkeleton,
+  SongArtwork,
+} from "./LibraryBits";
 
 const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -639,10 +500,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
       setExporting(format);
       try {
         const date = new Date().toISOString().slice(0, 10);
-        const target = await tauriInvoke<string | null>("pick_save_path", {
-          defaultName: `apple-music-library-${date}.${format}`,
-          extensions: [format],
-        });
+        const target = await pickSavePath(`apple-music-library-${date}.${format}`, [format]);
         if (!target) return;
         const res = await exportLibrary(format, target, ids);
         toast.success(t("library.export_done", { count: res.count, path: res.path }), {

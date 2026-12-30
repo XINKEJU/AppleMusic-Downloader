@@ -19,7 +19,8 @@
     "allow-open-output-folder",
     "allow-reveal-path",
     "allow-pick-import-file",
-    "allow-write-text-file",
-    "allow-set-menu-locale"
+    "allow-save-text-file",
+    "allow-set-menu-locale",
+    "allow-set-menu-state"
   ]
 }

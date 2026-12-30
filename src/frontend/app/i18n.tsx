@@ -70,7 +70,8 @@ const zh: Record<string, string> = {
   "settings.cover": "封面格式",
   "settings.cover_size": "封面尺寸",
   "settings.mode": "下载模式",
-  "settings.language": "语言",
+  "settings.ui_language": "界面语言",
+  "settings.language": "下载元数据语言",
   "settings.overwrite": "覆盖已存在文件",
   "settings.save_cover": "保存封面",
   "settings.save_playlist": "保存播放列表",
@@ -332,7 +333,8 @@ const en: Record<string, string> = {
   "settings.cover": "Cover Format",
   "settings.cover_size": "Cover Size",
   "settings.mode": "Download Mode",
-  "settings.language": "Language",
+  "settings.ui_language": "App language",
+  "settings.language": "Download metadata language",
   "settings.overwrite": "Overwrite existing files",
   "settings.save_cover": "Save cover image",
   "settings.save_playlist": "Save playlist",
@@ -482,6 +484,7 @@ const en: Record<string, string> = {
   "library.catalog_empty": "No matching songs in the catalog",
   "library.catalog_error": "Search failed: {detail}",
   "library.catalog_add_lib": "Catalog search",
+  "library.catalog_subtitle": "Search the entire Apple Music catalog — preview and download songs even if they are not in your library",
   "library.catalog_load_more": "Load more",
   "library.catalog_loading_more": "Loading more…",
   "library.catalog_shown": "{count} shown",
@@ -567,8 +570,11 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       .then((r) => r.json())
       .then((data) => {
         if (cancelled) return;
-        if (data?.language) {
-          const next = data.language === "zh-CN" ? "zh" : "en";
+        // `ui_language` controls UI + native menu; `language` is exclusively
+        // for Apple Music download metadata and must never switch the UI.
+        const raw = data?.ui_language ?? data?.language;
+        if (typeof raw === "string" && raw.trim()) {
+          const next = raw.trim().toLowerCase().startsWith("zh") ? "zh" : "en";
           setLocale(next);
           try {
             localStorage.setItem("amdl_locale", next);
@@ -585,12 +591,16 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   const changeLocale = useCallback((l: string) => {
     setLocale(l);
-    localStorage.setItem("amdl_locale", l);
-    // 同步到后端
+    try {
+      localStorage.setItem("amdl_locale", l);
+    } catch {
+      /* ignore */
+    }
+    // Only write `ui_language`: never overwrite the download metadata language.
     fetch(apiUrl("/api/settings"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ language: l === "zh" ? "zh-CN" : "en-US" }),
+      body: JSON.stringify({ ui_language: l === "zh" ? "zh-CN" : "en-US" }),
     }).catch(() => {});
   }, []);
 
@@ -600,7 +610,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       let text = dict[key] || locales.zh[key] || key;
       if (vars) {
         for (const [k, v] of Object.entries(vars)) {
-          text = text.replace(`{${k}}`, String(v));
+          text = text.replaceAll(`{${k}}`, String(v));
         }
       }
       return text;

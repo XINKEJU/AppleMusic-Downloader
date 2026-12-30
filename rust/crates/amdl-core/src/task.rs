@@ -71,6 +71,9 @@ pub struct TaskInfo {
     pub urls: Vec<String>,
     /// Raw `output_path` this task was submitted with (relative or absolute).
     pub output_path: String,
+    /// Absolute output directory resolved when the task was submitted, so the
+    /// "Open folder" button cannot drift if settings or CWD change later.
+    pub output_dir: String,
 }
 
 struct TaskState {
@@ -85,6 +88,7 @@ struct TaskState {
     updated_at: String,
     urls: Vec<String>,
     output_path: String,
+    output_dir: String,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -106,6 +110,7 @@ impl TaskState {
             updated_at: self.updated_at.clone(),
             urls: self.urls.clone(),
             output_path: self.output_path.clone(),
+            output_dir: self.output_dir.clone(),
         }
     }
 }
@@ -121,6 +126,9 @@ impl TaskHandle {
         let _ = self.tx.send(message);
     }
 
+    /// Status-only snapshot. Log lines are broadcast individually by
+    /// [`TaskReporter::log`], so repeating up to 2000 lines on every status
+    /// transition wastes bandwidth and can desync incremental log consumers.
     fn snapshot_status(&self) -> Value {
         let st = self.state.lock().expect("task state poisoned");
         json!({
@@ -131,7 +139,7 @@ impl TaskHandle {
             "error_count": st.error_count,
             "message": st.message,
             "parsing": st.parsing,
-            "logs": st.logs.iter().cloned().collect::<Vec<_>>(),
+            "output_dir": st.output_dir,
             "updated_at": st.updated_at,
         })
     }
@@ -160,6 +168,7 @@ impl TaskReporter {
             updated_at: now,
             urls: Vec::new(),
             output_path: String::new(),
+            output_dir: String::new(),
             cancelled: Arc::new(AtomicBool::new(false)),
         };
         TaskReporter {
@@ -304,6 +313,7 @@ impl TaskManager {
     }
 
     pub async fn submit(self: &Arc<Self>, options: DownloadOptions) -> Result<String, String> {
+        let output_dir = options.output_root().to_string_lossy().to_string();
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_iso();
         let (tx, _rx) = broadcast::channel(256);
@@ -320,6 +330,7 @@ impl TaskManager {
                 updated_at: now,
                 urls: options.urls.clone(),
                 output_path: options.output_path.clone(),
+                output_dir: output_dir.clone(),
                 cancelled: Arc::new(AtomicBool::new(false)),
             }),
             tx,
@@ -541,6 +552,18 @@ mod tests {
         assert!(tm.cancel(&id, false).await);
         let info = tm.get(&id).await.unwrap();
         assert_eq!(info.status, TaskStatus::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn submitted_task_records_absolute_output_dir() {
+        let tm = Arc::new(TaskManager::new(1, Arc::new(OkExecutor)));
+        let mut o = opts();
+        o.output_path = "./Apple Music".into();
+        let id = tm.submit(o).await.unwrap();
+        let info = tm.get(&id).await.unwrap();
+        assert_eq!(info.output_path, "./Apple Music");
+        assert!(std::path::Path::new(&info.output_dir).is_absolute());
+        assert!(info.output_dir.ends_with("Apple Music"));
     }
 
     #[tokio::test]

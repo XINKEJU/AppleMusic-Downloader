@@ -2,6 +2,12 @@
 
 import { useState, useCallback, useEffect } from "react";
 
+declare global {
+  interface Window {
+    __AMDL_TOKEN__?: string;
+  }
+}
+
 export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 
 export function apiUrl(path: string): string {
@@ -50,6 +56,8 @@ export interface TaskInfo {
   urls: string[];
   /** Raw output_path the task was submitted with (relative or absolute). */
   output_path?: string;
+  /** Absolute output directory resolved at submission time. */
+  output_dir?: string;
 }
 
 export interface HealthResponse {
@@ -320,7 +328,9 @@ export function useItemProgress(taskId: string | null) {
   useEffect(() => {
     if (!taskId || typeof window === "undefined") return;
     const httpUrl = apiUrl(`/api/ws/${taskId}`);
-    const wsUrl = httpUrl.replace(/^http/, "ws");
+    const token = window.__AMDL_TOKEN__;
+    const wsUrl = httpUrl.replace(/^http/, "ws")
+      + (token ? `${httpUrl.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : "");
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;

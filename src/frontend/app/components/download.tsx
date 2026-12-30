@@ -3,27 +3,15 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import TagInput from "./TagInput";
 import {
-  FormState,
-  DEFAULT_FORM,
   useSubmitTask,
-  apiUrl,
   isTauri,
   pickNativePath,
   loginWithAppleId,
   classifyLoginError,
-  ACCOUNT_CHANGED_EVENT,
 } from "../service";
-import {
-  extractAppleMusicLinks,
-  mergeLinkText,
-  pickImportFile,
-  saveLinkFile,
-  splitLinkLines,
-  useFolderActions,
-  IMPORT_NOTICE_KEY,
-  IMPORT_URLS_EVENT,
-  PENDING_URLS_KEY,
-} from "../desktop";
+import { pickImportFile, saveLinkFile, useFolderActions } from "../desktop";
+import { splitLinkLines } from "../links";
+import { useAppStore } from "../appStore";
 import { ChevronDownIcon, ExportIcon, FolderIcon, ImportIcon } from "./icons";
 import { useI18n } from "../i18n";
 import { useToast } from "./Toast";
@@ -44,86 +32,25 @@ const AUDIO_FORMATS_ZH = [
   { value: "ogg", label: "OGG" },
 ];
 
-declare global {
-  interface Window {
-    pywebview?: { api: { open_file: () => Promise<string>; open_folder: () => Promise<string> } };
-  }
-}
-
 export default function Download({ onNavigate }: { onNavigate?: (id: string) => void }) {
   const { t, locale } = useI18n();
   const toast = useToast();
   const { openFolder, revealFile } = useFolderActions();
+  const {
+    settings: form,
+    updateSetting: set,
+    pendingUrls,
+    setPendingUrls,
+    clearPendingUrls,
+    importFromText,
+  } = useAppStore();
   const submitTask = useSubmitTask();
-  const [form, setForm] = useState<FormState>(DEFAULT_FORM);
   const [loggingIn, setLoggingIn] = useState(false);
   const [importing, setImporting] = useState(false);
   const [exportingLinks, setExportingLinks] = useState<"m3u8" | "txt" | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const loadedRef = useRef(false);
   const importInputRef = useRef<HTMLInputElement>(null);
   const exportWrapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-
-    // 恢复上次的 url 输入（可能已被菜单导入更新）
-    const savedUrls = sessionStorage.getItem(PENDING_URLS_KEY) || "";
-
-    fetch(apiUrl("/api/settings"))
-      .then((r) => r.json())
-      .then((data) => {
-        let currentUrls = savedUrls;
-        try {
-          currentUrls = sessionStorage.getItem(PENDING_URLS_KEY) ?? savedUrls;
-        } catch {
-          /* ignore */
-        }
-        setForm(() => ({
-          ...DEFAULT_FORM,
-          ...(data && Object.keys(data).length > 0 ? data : {}),
-          urls: currentUrls,
-        }));
-      })
-      .catch(() => {})
-      .finally(() => { loadedRef.current = true; });
-  }, []);
-
-  // 菜单栏「导入链接…」在本页已挂载时直接通过事件更新；跨页导入则留下一条提示
-  useEffect(() => {
-    const onImport = (event: Event) => {
-      const detail = (event as CustomEvent<{ text?: string }>).detail;
-      if (detail && typeof detail.text === "string") {
-        try {
-          sessionStorage.setItem(PENDING_URLS_KEY, detail.text);
-        } catch {
-          /* ignore */
-        }
-        setForm((prev) => ({ ...prev, urls: detail.text ?? "" }));
-      }
-    };
-    window.addEventListener(IMPORT_URLS_EVENT, onImport);
-    return () => window.removeEventListener(IMPORT_URLS_EVENT, onImport);
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const raw = sessionStorage.getItem(IMPORT_NOTICE_KEY);
-      if (!raw) return;
-      sessionStorage.removeItem(IMPORT_NOTICE_KEY);
-      const notice = JSON.parse(raw) as { added?: number; found?: number };
-      const added = Number(notice.added) || 0;
-      const found = Number(notice.found) || 0;
-      if (added > 0) {
-        toast.success(t("download.import_done", { count: added }));
-      } else {
-        toast.info(t("download.import_none_new", { count: Math.max(found, 0) }));
-      }
-    } catch {
-      /* ignore malformed notice */
-    }
-  }, [t, toast]);
 
   // 关闭导出菜单：点击外部或按 Esc
   useEffect(() => {
@@ -144,41 +71,7 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
     };
   }, [exportMenuOpen]);
 
-  // 账号在其他页面登录/退出后同步 cookies 路径
-  useEffect(() => {
-    const onAccount = (event: Event) => {
-      const detail = (event as CustomEvent<{ cookies_path?: string }>).detail;
-      if (detail && typeof detail.cookies_path === "string") {
-        setForm((prev) => ({ ...prev, cookies_path: detail.cookies_path ?? "" }));
-      }
-    };
-    window.addEventListener(ACCOUNT_CHANGED_EVENT, onAccount);
-    return () => window.removeEventListener(ACCOUNT_CHANGED_EVENT, onAccount);
-  }, []);
-
-  // 去抖保存设置：不在 setForm updater 内发请求，避免重复写入与乱序覆盖
-  useEffect(() => {
-    if (!loadedRef.current) return;
-    const { urls: _unused, ...rest } = form;
-    void _unused;
-    const timer = setTimeout(() => {
-      fetch(apiUrl("/api/settings"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(rest),
-      }).catch(() => {});
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [form]);
-
-  const set = (key: keyof FormState, value: string) => {
-    if (key === "urls" && typeof window !== "undefined") {
-      sessionStorage.setItem("amdl_pending_urls", value);
-    }
-    setForm((prev) => ({ ...prev, [key]: value }));
-  };
-
-  const urlCount = form.urls.split("\n").map((s) => s.trim()).filter(Boolean).length;
+  const urlCount = splitLinkLines(pendingUrls).length;
 
   const handleAppleLogin = useCallback(async () => {
     if (!isTauri()) {
@@ -198,7 +91,7 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
     } finally {
       setLoggingIn(false);
     }
-  }, [t, toast]);
+  }, [set, t, toast]);
 
   const handleSubmit = async () => {
     if (urlCount === 0) {
@@ -212,7 +105,7 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
     try {
       await submitTask(form);
       // 提交成功后清空暂存
-      sessionStorage.removeItem("amdl_pending_urls");
+      clearPendingUrls();
       toast.success(t("download.submit"));
       onNavigate?.("queue");
     } catch (err) {
@@ -231,37 +124,12 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
       set("cookies_path", picked);
       return;
     }
-    if (window.pywebview?.api) {
-      window.pywebview.api.open_file().then((path: string) => { if (path) set("cookies_path", path); });
-      return;
-    }
     document.querySelector<HTMLInputElement>('input[placeholder="' + t("download.cookies_placeholder") + '"]')?.focus();
   };
 
   const browseOutput = async () => {
     const picked = await pickNativePath("pick_output_dir");
-    if (picked) {
-      set("output_path", picked);
-      return;
-    }
-    if (window.pywebview?.api) {
-      window.pywebview.api.open_folder().then((path: string) => { if (path) set("output_path", path); });
-    }
-  };
-
-  const applyImportedText = (content: string) => {
-    const links = extractAppleMusicLinks(content);
-    if (links.length === 0) {
-      toast.error(t("download.import_empty"));
-      return;
-    }
-    const merged = mergeLinkText(form.urls, links);
-    if (merged.added === 0) {
-      toast.info(t("download.import_none_new", { count: links.length }));
-      return;
-    }
-    set("urls", merged.text);
-    toast.success(t("download.import_done", { count: merged.added }));
+    if (picked) set("output_path", picked);
   };
 
   const handleImportLinks = async () => {
@@ -274,7 +142,7 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
     setImporting(true);
     try {
       const file = await pickImportFile();
-      if (file) applyImportedText(file.content);
+      if (file) importFromText(file.content);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       toast.error(t("download.import_failed", { detail }));
@@ -286,7 +154,7 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
   const handleBrowserFile = async (file: File | undefined) => {
     if (!file) return;
     try {
-      applyImportedText(await file.text());
+      importFromText(await file.text());
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       toast.error(t("download.import_failed", { detail }));
@@ -295,7 +163,7 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
 
   const handleExportLinks = async (kind: "m3u8" | "txt") => {
     setExportMenuOpen(false);
-    const links = splitLinkLines(form.urls);
+    const links = splitLinkLines(pendingUrls);
     if (links.length === 0) {
       toast.error(t("download.export_empty"));
       return;
@@ -366,8 +234,8 @@ export default function Download({ onNavigate }: { onNavigate?: (id: string) => 
                 <span className="badge badge-accent">{t("download.urls_count", { count: urlCount })}</span>
               </div>
               <TagInput
-                value={form.urls}
-                onChange={(v) => set("urls", v)}
+                value={pendingUrls}
+                onChange={setPendingUrls}
                 placeholder={t("download.url.placeholder")}
               />
               <div className="dl-hint">

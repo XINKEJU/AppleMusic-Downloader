@@ -1,0 +1,479 @@
+//! Native macOS menu bar: localized labels, action IDs, event dispatch and
+//! enabled state for playback items.
+//!
+//! Actions created here are mirrored by `src/frontend/app/desktop.ts`
+//! (`MENU_ACTIONS`). Keeping the ID constants and the `ACTION_BY_ID` table in
+//! one place prevents silent typos between Rust and the webview bridge.
+
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Mutex;
+
+use tauri::menu::{Menu, MenuBuilder, MenuItem, SubmenuBuilder};
+use tauri::{AppHandle, Manager, Wry};
+
+pub const MENU_ACTION_OPEN_DOWNLOADS: &str = "open_downloads";
+pub const MENU_ACTION_NEW_DOWNLOAD: &str = "new_download";
+pub const MENU_ACTION_IMPORT_URLS: &str = "import_urls";
+pub const MENU_ACTION_LIBRARY: &str = "library";
+pub const MENU_ACTION_QUEUE: &str = "queue";
+pub const MENU_ACTION_SETTINGS: &str = "settings";
+pub const MENU_ACTION_PLAY_PAUSE: &str = "play_pause";
+pub const MENU_ACTION_PREVIOUS: &str = "previous";
+pub const MENU_ACTION_NEXT: &str = "next";
+pub const MENU_ACTION_TOGGLE_LYRICS: &str = "toggle_lyrics";
+pub const MENU_ACTION_TOGGLE_THEME: &str = "toggle_theme";
+pub const MENU_ACTION_INSTALL_GUIDE: &str = "install_guide";
+
+/// Every action the frontend bridge handles (used by contract tests).
+pub const MENU_ACTIONS: &[&str] = &[
+    MENU_ACTION_OPEN_DOWNLOADS,
+    MENU_ACTION_NEW_DOWNLOAD,
+    MENU_ACTION_IMPORT_URLS,
+    MENU_ACTION_LIBRARY,
+    MENU_ACTION_QUEUE,
+    MENU_ACTION_SETTINGS,
+    MENU_ACTION_PLAY_PAUSE,
+    MENU_ACTION_PREVIOUS,
+    MENU_ACTION_NEXT,
+    MENU_ACTION_TOGGLE_LYRICS,
+    MENU_ACTION_TOGGLE_THEME,
+    MENU_ACTION_INSTALL_GUIDE,
+];
+
+/// Distinct IDs when an action is present in two different submenus.
+const MENU_ID_SETTINGS_APP: &str = "settings_app";
+const MENU_ID_DOWNLOAD_VIEW: &str = "download_view";
+const MENU_ID_SETTINGS_VIEW: &str = "settings_view";
+
+const ACTION_BY_ID: &[(&str, &str)] = &[
+    (MENU_ID_SETTINGS_APP, MENU_ACTION_SETTINGS),
+    (MENU_ID_SETTINGS_VIEW, MENU_ACTION_SETTINGS),
+    (MENU_ACTION_NEW_DOWNLOAD, MENU_ACTION_NEW_DOWNLOAD),
+    (MENU_ID_DOWNLOAD_VIEW, MENU_ACTION_NEW_DOWNLOAD),
+    (MENU_ACTION_IMPORT_URLS, MENU_ACTION_IMPORT_URLS),
+    (MENU_ACTION_OPEN_DOWNLOADS, MENU_ACTION_OPEN_DOWNLOADS),
+    (MENU_ACTION_LIBRARY, MENU_ACTION_LIBRARY),
+    (MENU_ACTION_QUEUE, MENU_ACTION_QUEUE),
+    (MENU_ACTION_PLAY_PAUSE, MENU_ACTION_PLAY_PAUSE),
+    (MENU_ACTION_PREVIOUS, MENU_ACTION_PREVIOUS),
+    (MENU_ACTION_NEXT, MENU_ACTION_NEXT),
+    (MENU_ACTION_TOGGLE_LYRICS, MENU_ACTION_TOGGLE_LYRICS),
+    (MENU_ACTION_TOGGLE_THEME, MENU_ACTION_TOGGLE_THEME),
+    (MENU_ACTION_INSTALL_GUIDE, MENU_ACTION_INSTALL_GUIDE),
+];
+
+/// Normalize a UI locale to the two menu languages ("zh" / "en").
+pub fn menu_locale_for_language(language: &str) -> &'static str {
+    if language.trim().to_ascii_lowercase().starts_with("zh") {
+        "zh"
+    } else {
+        "en"
+    }
+}
+
+pub fn menu_action(id: &str) -> Option<&'static str> {
+    ACTION_BY_ID
+        .iter()
+        .find(|(menu_id, _)| *menu_id == id)
+        .map(|(_, action)| *action)
+}
+
+/// Localized labels for custom (non-predefined) menu items. Standard items
+/// such as Copy/Paste/Quit use AppKit's own localized titles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MenuLabels {
+    settings_item: &'static str,
+    file: &'static str,
+    new_download: &'static str,
+    import_urls: &'static str,
+    open_downloads: &'static str,
+    edit: &'static str,
+    view: &'static str,
+    library: &'static str,
+    queue: &'static str,
+    settings: &'static str,
+    toggle_theme: &'static str,
+    playback: &'static str,
+    play_pause: &'static str,
+    previous: &'static str,
+    next: &'static str,
+    toggle_lyrics: &'static str,
+    window: &'static str,
+    help: &'static str,
+    install_guide: &'static str,
+}
+
+fn menu_labels(locale: &str) -> MenuLabels {
+    if menu_locale_for_language(locale) == "zh" {
+        MenuLabels {
+            settings_item: "设置…",
+            file: "文件",
+            new_download: "新建下载",
+            import_urls: "导入链接…",
+            open_downloads: "打开下载文件夹",
+            edit: "编辑",
+            view: "显示",
+            library: "资料库",
+            queue: "下载队列",
+            settings: "设置",
+            toggle_theme: "切换浅色 / 深色外观",
+            playback: "播放",
+            play_pause: "播放 / 暂停",
+            previous: "上一首",
+            next: "下一首",
+            toggle_lyrics: "显示 / 隐藏歌词",
+            window: "窗口",
+            help: "帮助",
+            install_guide: "依赖安装指南",
+        }
+    } else {
+        MenuLabels {
+            settings_item: "Settings…",
+            file: "File",
+            new_download: "New Download",
+            import_urls: "Import Links…",
+            open_downloads: "Open Downloads Folder",
+            edit: "Edit",
+            view: "View",
+            library: "Library",
+            queue: "Download Queue",
+            settings: "Settings",
+            toggle_theme: "Toggle Light / Dark Appearance",
+            playback: "Playback",
+            play_pause: "Play / Pause",
+            previous: "Previous",
+            next: "Next",
+            toggle_lyrics: "Show / Hide Lyrics",
+            window: "Window",
+            help: "Help",
+            install_guide: "Dependency Install Guide",
+        }
+    }
+}
+
+/// Packed `(state_bits << 1) | locale_bit`; avoids a mutex on every menu tick.
+/// `0` = zh / no track / no lyrics.
+static MENU_CONFIG: AtomicU16 = AtomicU16::new(0);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MenuState {
+    has_track: bool,
+    has_lyrics: bool,
+}
+
+fn unpack(bits: u16) -> (&'static str, MenuState) {
+    let locale = if bits & 1 == 0 { "zh" } else { "en" };
+    let state = MenuState {
+        has_track: bits & 2 != 0,
+        has_lyrics: bits & 4 != 0,
+    };
+    (locale, state)
+}
+
+fn pack(locale: &str, state: MenuState) -> u16 {
+    let locale_bit = u16::from(menu_locale_for_language(locale) == "en");
+    let state_bits = u16::from(state.has_track) + u16::from(state.has_lyrics) * 2;
+    (state_bits << 1) | locale_bit
+}
+
+/// Actions received before the webview finished loading are replayed on the
+/// next menu sync so menu clicks are never silently lost at launch.
+static PENDING_ACTIONS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+fn eval_action(app: &AppHandle, action: &'static str) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    let Ok(detail) = serde_json::to_string(action) else {
+        return false;
+    };
+    let script = format!(
+        "window.dispatchEvent(new CustomEvent('amdl-menu', {{ detail: {detail} }}));"
+    );
+    if let Err(err) = window.eval(script) {
+        tracing::warn!(error = %err, action, "failed to dispatch native menu action");
+        return false;
+    }
+    true
+}
+
+fn flush_pending(app: &AppHandle) {
+    let Ok(mut pending) = PENDING_ACTIONS.lock() else {
+        return;
+    };
+    let mut failed = Vec::new();
+    for action in pending.drain(..) {
+        if !eval_action(app, action) {
+            failed.push(action);
+        }
+    }
+    pending.extend(failed);
+}
+
+pub fn dispatch_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
+    let Some(action) = menu_action(event.id().0.as_str()) else {
+        return;
+    };
+    if !eval_action(app, action) {
+        if let Ok(mut pending) = PENDING_ACTIONS.lock() {
+            if !pending.contains(&action) {
+                pending.push(action);
+            }
+        }
+    }
+}
+
+fn rebuild(app: &AppHandle, locale: &str, state: MenuState) -> tauri::Result<()> {
+    let menu = build_app_menu(app, locale, state)?;
+    app.set_menu(menu)?;
+    flush_pending(app);
+    Ok(())
+}
+
+pub(crate) fn build_app_menu(
+    app: &AppHandle,
+    locale: &str,
+    state: MenuState,
+) -> tauri::Result<Menu<Wry>> {
+    let l = menu_labels(locale);
+
+    let settings_item =
+        MenuItem::with_id(app, MENU_ID_SETTINGS_APP, l.settings_item, true, Some("CmdOrCtrl+,"))?;
+    let app_menu = SubmenuBuilder::new(app, "Apple Music Downloader")
+        .about(None)
+        .separator()
+        .item(&settings_item)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+
+    let new_download = MenuItem::with_id(
+        app,
+        MENU_ACTION_NEW_DOWNLOAD,
+        l.new_download,
+        true,
+        Some("CmdOrCtrl+N"),
+    )?;
+    let import_urls = MenuItem::with_id(
+        app,
+        MENU_ACTION_IMPORT_URLS,
+        l.import_urls,
+        true,
+        Some("CmdOrCtrl+I"),
+    )?;
+    let open_downloads = MenuItem::with_id(
+        app,
+        MENU_ACTION_OPEN_DOWNLOADS,
+        l.open_downloads,
+        true,
+        Some("CmdOrCtrl+Shift+O"),
+    )?;
+    let file_menu = SubmenuBuilder::new(app, l.file)
+        .item(&new_download)
+        .item(&import_urls)
+        .separator()
+        .item(&open_downloads)
+        .build()?;
+
+    // Native Edit items are required for Cmd+C / Cmd+V / Cmd+A to work inside
+    // the WKWebView text fields on macOS.
+    let edit_menu = SubmenuBuilder::new(app, l.edit)
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+
+    let library_item = MenuItem::with_id(
+        app,
+        MENU_ACTION_LIBRARY,
+        l.library,
+        true,
+        Some("CmdOrCtrl+1"),
+    )?;
+    let download_item = MenuItem::with_id(
+        app,
+        MENU_ID_DOWNLOAD_VIEW,
+        l.new_download,
+        true,
+        Some("CmdOrCtrl+2"),
+    )?;
+    let queue_item = MenuItem::with_id(app, MENU_ACTION_QUEUE, l.queue, true, Some("CmdOrCtrl+3"))?;
+    let settings_view_item = MenuItem::with_id(
+        app,
+        MENU_ID_SETTINGS_VIEW,
+        l.settings,
+        true,
+        Some("CmdOrCtrl+4"),
+    )?;
+    let toggle_theme_item = MenuItem::with_id(
+        app,
+        MENU_ACTION_TOGGLE_THEME,
+        l.toggle_theme,
+        true,
+        Some("CmdOrCtrl+Shift+T"),
+    )?;
+    let view_menu = SubmenuBuilder::new(app, l.view)
+        .item(&library_item)
+        .item(&download_item)
+        .item(&queue_item)
+        .item(&settings_view_item)
+        .separator()
+        .item(&toggle_theme_item)
+        .separator()
+        .fullscreen()
+        .build()?;
+
+    let play_pause = MenuItem::with_id(
+        app,
+        MENU_ACTION_PLAY_PAUSE,
+        l.play_pause,
+        state.has_track,
+        Some("CmdOrCtrl+Shift+P"),
+    )?;
+    // Cmd+Left/Right are reserved by macOS for moving the caret inside text
+    // fields, so playback navigation uses Option+Cmd+Arrow instead.
+    let previous = MenuItem::with_id(
+        app,
+        MENU_ACTION_PREVIOUS,
+        l.previous,
+        state.has_track,
+        Some("CmdOrCtrl+Alt+Left"),
+    )?;
+    let next = MenuItem::with_id(
+        app,
+        MENU_ACTION_NEXT,
+        l.next,
+        state.has_track,
+        Some("CmdOrCtrl+Alt+Right"),
+    )?;
+    let toggle_lyrics = MenuItem::with_id(
+        app,
+        MENU_ACTION_TOGGLE_LYRICS,
+        l.toggle_lyrics,
+        state.has_lyrics,
+        Some("CmdOrCtrl+Shift+L"),
+    )?;
+    let playback_menu = SubmenuBuilder::new(app, l.playback)
+        .item(&play_pause)
+        .separator()
+        .item(&previous)
+        .item(&next)
+        .separator()
+        .item(&toggle_lyrics)
+        .build()?;
+
+    let window_menu = SubmenuBuilder::new(app, l.window)
+        .minimize()
+        .maximize()
+        .separator()
+        .close_window()
+        .separator()
+        .bring_all_to_front()
+        .build()?;
+
+    let install_guide =
+        MenuItem::with_id(app, MENU_ACTION_INSTALL_GUIDE, l.install_guide, true, None::<&str>)?;
+    let help_menu = SubmenuBuilder::new(app, l.help).item(&install_guide).build()?;
+
+    MenuBuilder::new(app)
+        .items(&[
+            &app_menu,
+            &file_menu,
+            &edit_menu,
+            &view_menu,
+            &playback_menu,
+            &window_menu,
+            &help_menu,
+        ])
+        .build()
+}
+
+/// Seed the menu config before the webview is created.
+pub fn initialise(locale: &str) {
+    MENU_CONFIG.store(pack(locale, MenuState::default()), Ordering::SeqCst);
+}
+
+/// Rebuild the native menu bar with labels for `locale` ("zh" or "en").
+/// No-op when locale and playback state have not changed.
+#[tauri::command]
+pub fn set_menu_locale(app: AppHandle, locale: String) -> Result<(), String> {
+    let current = MENU_CONFIG.load(Ordering::SeqCst);
+    let (_, state) = unpack(current);
+    let next = pack(&locale, state);
+    if next == current {
+        flush_pending(&app);
+        return Ok(());
+    }
+    MENU_CONFIG.store(next, Ordering::SeqCst);
+    rebuild(&app, menu_locale_for_language(&locale), state).map_err(|e| e.to_string())
+}
+
+/// Enable/disable playback menu items to match the current player state.
+#[tauri::command]
+pub fn set_menu_state(app: AppHandle, has_track: bool, has_lyrics: bool) -> Result<(), String> {
+    let current = MENU_CONFIG.load(Ordering::SeqCst);
+    let (locale, old_state) = unpack(current);
+    let next_state = MenuState { has_track, has_lyrics };
+    if next_state == old_state {
+        return Ok(());
+    }
+    let next = pack(locale, next_state);
+    MENU_CONFIG.store(next, Ordering::SeqCst);
+    rebuild(&app, locale, next_state).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_labels_are_localized_and_actions_are_mapped() {
+        let zh = menu_labels("zh-CN");
+        let en = menu_labels("en-US");
+        assert_eq!(zh.open_downloads, "打开下载文件夹");
+        assert_eq!(en.open_downloads, "Open Downloads Folder");
+        assert_eq!(menu_locale_for_language("zh-CN"), "zh");
+        assert_eq!(menu_locale_for_language("en-US"), "en");
+        assert_eq!(
+            menu_action(MENU_ACTION_OPEN_DOWNLOADS),
+            Some(MENU_ACTION_OPEN_DOWNLOADS)
+        );
+        assert_eq!(menu_action(MENU_ID_DOWNLOAD_VIEW), Some(MENU_ACTION_NEW_DOWNLOAD));
+        assert_eq!(menu_action(MENU_ID_SETTINGS_VIEW), Some(MENU_ACTION_SETTINGS));
+        assert_eq!(menu_action("not_a_menu_action"), None);
+    }
+
+    #[test]
+    fn every_registered_menu_id_maps_to_a_declared_action() {
+        assert_eq!(ACTION_BY_ID.len(), 14);
+        for (id, action) in ACTION_BY_ID {
+            assert_eq!(menu_action(id), Some(*action), "id {id}");
+            assert!(MENU_ACTIONS.contains(action), "missing frontend action {action}");
+        }
+        // All actions are reachable from at least one menu ID.
+        for action in MENU_ACTIONS {
+            assert!(
+                ACTION_BY_ID.iter().any(|(_, a)| a == action),
+                "unreachable action {action}"
+            );
+        }
+    }
+
+    #[test]
+    fn menu_config_packs_locale_and_playback_state() {
+        assert_eq!(unpack(pack("zh-CN", MenuState::default())).0, "zh");
+        assert_eq!(unpack(pack("en-US", MenuState::default())).0, "en");
+        let state = MenuState { has_track: true, has_lyrics: true };
+        assert_eq!(unpack(pack("en", state)), ("en", state));
+    }
+}

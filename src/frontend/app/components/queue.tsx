@@ -303,9 +303,9 @@ function TaskRow({
         ) : (
           <button
             type="button"
-            onClick={(e) => { e.stopPropagation(); void openFolder(task.output_path || undefined); }}
+            onClick={(e) => { e.stopPropagation(); void openFolder(task.output_dir || task.output_path || undefined); }}
             className="task-open"
-            title={task.output_path || t("common.open_folder")}
+            title={task.output_dir || task.output_path || t("common.open_folder")}
           >
             <FolderIcon size={12} />
             {t("queue.open_folder")}

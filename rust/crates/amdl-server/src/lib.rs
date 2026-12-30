@@ -28,6 +28,11 @@ use amdl_core::{deps, ApiInfo, VERSION};
 pub mod library;
 pub mod playback;
 
+/// Tasks are serialised at the manager level: `options.max_concurrent_downloads`
+/// controls track-level concurrency *within* one submission, while running two
+/// submissions at once would contend for the same Apple session and temp dir.
+const SERIAL_TASK_CONCURRENCY: usize = 1;
+
 #[derive(Clone)]
 pub struct AppState {
     pub tasks: Arc<TaskManager>,
@@ -37,6 +42,9 @@ pub struct AppState {
     pub caches: library::Caches,
     /// Local SQLite store shared by search, library, and lyrics endpoints.
     pub db: Arc<Store>,
+    /// When set (desktop embedded server), only requests targeting this exact
+    /// Host / Origin are accepted. Blocks DNS rebinding against loopback.
+    pub allowed_host: Option<String>,
 }
 
 fn open_default_store() -> Store {
@@ -67,11 +75,12 @@ impl AppState {
     /// that need an isolated in-memory database).
     pub fn with_store(executor: Arc<dyn DownloadExecutor>, db: Arc<Store>) -> Self {
         Self {
-            tasks: Arc::new(TaskManager::new(1, executor)),
+            tasks: Arc::new(TaskManager::new(SERIAL_TASK_CONCURRENCY, executor)),
             api_token: std::env::var("AMDL_API_TOKEN").unwrap_or_default().trim().to_string(),
             frontend_dir: default_frontend_dir(),
             caches: library::Caches::default(),
             db,
+            allowed_host: None,
         }
     }
 }
@@ -115,14 +124,41 @@ fn header_matches_token(headers: &axum::http::HeaderMap, query: &str, token: &st
     })
 }
 
-/// Enforce the same access rules as the Python server:
+/// Enforce the same access rules as the Python server, plus desktop hardening:
 /// - `/api/health` is public
-/// - with `AMDL_API_TOKEN` set, every other `/api/*` call must present it
+/// - with `api_token` set, every other `/api/*` call must present it
 /// - without a token only loopback clients may call `/api/*`
+/// - when `allowed_host` is set, Host and Origin must match it (anti DNS-rebinding)
 /// - non-API paths (static assets) are always served
 async fn auth_middleware(State(state): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
-    if !path.starts_with("/api/") || path == "/api/health" {
+    if !path.starts_with("/api/") {
+        return next.run(req).await;
+    }
+
+    if let Some(expected) = &state.allowed_host {
+        let host_ok = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|h| h.eq_ignore_ascii_case(expected));
+        let origin_ok = req
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .is_none_or(|o| {
+                o.strip_prefix("http://")
+                    .or_else(|| o.strip_prefix("https://"))
+                    .is_some_and(|rest| {
+                        rest.split('/').next().is_some_and(|h| h.eq_ignore_ascii_case(expected))
+                    })
+            });
+        if !host_ok || !origin_ok {
+            return (StatusCode::FORBIDDEN, Json(json!({"detail": "Forbidden"}))).into_response();
+        }
+    }
+
+    if path == "/api/health" {
         return next.run(req).await;
     }
 
@@ -143,23 +179,6 @@ async fn auth_middleware(State(state): State<AppState>, req: Request, next: Next
 
     if !allowed {
         return (StatusCode::UNAUTHORIZED, Json(json!({"detail": "Unauthorized"}))).into_response();
-    }
-
-    // WebSocket cross-origin guard: browsers always send Origin; if present it
-    // must match the Host header (blocks malicious pages from driving the API).
-    if req.headers().contains_key(header::UPGRADE) {
-        if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-            let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
-            let origin_host = origin
-                .split("://")
-                .nth(1)
-                .map(|rest| rest.split('/').next().unwrap_or(rest));
-            if let (Some(oh), Some(h)) = (origin_host, host) {
-                if !oh.eq_ignore_ascii_case(h) {
-                    return (StatusCode::FORBIDDEN, Json(json!({"detail": "Forbidden"}))).into_response();
-                }
-            }
-        }
     }
 
     next.run(req).await
@@ -411,24 +430,28 @@ async fn check_update(Query(q): Query<UpdateQuery>) -> Json<Value> {
 }
 
 async fn clean_temp() -> Json<Value> {
-    let dir = paths::temp_dir();
-    let mut count = 0u32;
-    if dir.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let ok = if path.is_dir() {
-                    std::fs::remove_dir_all(&path).is_ok()
-                } else {
-                    std::fs::remove_file(&path).is_ok()
-                };
-                if ok {
-                    count += 1;
+    let count = tokio::task::spawn_blocking(|| {
+        let dir = paths::temp_dir();
+        let mut count = 0u32;
+        if dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let ok = if path.is_dir() {
+                        std::fs::remove_dir_all(&path).is_ok()
+                    } else {
+                        std::fs::remove_file(&path).is_ok()
+                    };
+                    if ok {
+                        count += 1;
+                    }
                 }
             }
         }
-    }
-    count += amdl_core::playback::clear_cache();
+        count + amdl_core::playback::clear_cache()
+    })
+    .await
+    .unwrap_or(0);
     Json(json!({"message": format!("Cleaned {count} items from temp directory")}))
 }
 
@@ -550,7 +573,7 @@ async fn handle_ws(
             "error_count": info.error_count,
             "message": info.message,
             "parsing": info.parsing,
-            "logs": info.logs,
+            "output_dir": info.output_dir,
             "updated_at": info.updated_at,
         });
         if sender.send(Message::Text(payload.to_string().into())).await.is_err() {
@@ -645,6 +668,65 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn allowed_host_blocks_foreign_host_and_origin() {
+        let mut st = test_state("secret");
+        st.allowed_host = Some("127.0.0.1:9123".into());
+        let app = build_router(st);
+        let auth = "authorization";
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/info")
+                    .header("host", "127.0.0.1:9123")
+                    .header(auth, "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/info")
+                    .header("host", "evil.example:9123")
+                    .header(auth, "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/info")
+                    .header("host", "127.0.0.1:9123")
+                    .header("origin", "http://evil.example")
+                    .header(auth, "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Host/Origin guard applies to `/api/health` too when desktop sets it.
+        let resp = app
+            .oneshot(
+                HttpRequest::get("/api/health")
+                    .header("host", "evil.example:9123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

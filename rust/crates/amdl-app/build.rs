@@ -14,8 +14,9 @@ fn main() {
                 "open_output_folder",
                 "reveal_path",
                 "pick_import_file",
-                "write_text_file",
+                "save_text_file",
                 "set_menu_locale",
+                "set_menu_state",
             ]),
         ),
     )

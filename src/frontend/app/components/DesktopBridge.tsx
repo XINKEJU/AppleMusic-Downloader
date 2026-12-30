@@ -5,26 +5,25 @@ import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import { usePlayer } from "../player";
 import { useToast } from "./Toast";
+import { useAppStore } from "../appStore";
 import {
+  MENU_ACTION,
   MENU_EVENT,
-  IMPORT_URLS_EVENT,
-  IMPORT_NOTICE_KEY,
-  PENDING_URLS_KEY,
-  setMenuLocale,
   navigateTo,
-  mergeLinkText,
-  extractAppleMusicLinks,
   pickImportFile,
+  setMenuLocale,
+  setMenuState,
   useFolderActions,
   type DesktopPage,
+  type MenuAction,
 } from "../desktop";
 
 /**
- * Invisible bridge that connects the native macOS menu bar to the React app:
- * menu clicks arrive as `amdl-menu` CustomEvents (dispatched by the Tauri
- * shell) and are routed to navigation, the player, theme, folder opening and
- * link importing. It also keeps the native menu labels in sync with the UI
- * language.
+ * Invisible bridge connecting the native macOS menu bar to the React app.
+ * Menu clicks arrive as `amdl-menu` CustomEvents (dispatched by the Tauri
+ * shell) and are routed through `MENU_ACTION` to navigation, player, theme,
+ * folder opening and link importing. The native menu labels and playback item
+ * enabled states stay in sync with the app state.
  */
 export default function DesktopBridge({ active }: { active: DesktopPage }) {
   const { t, locale } = useI18n();
@@ -32,53 +31,55 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
   const player = usePlayer();
   const toast = useToast();
   const { openFolder } = useFolderActions();
+  const { importFromText } = useAppStore();
 
   const activeRef = useRef<DesktopPage>(active);
   activeRef.current = active;
 
-  // Always route menu events through the latest render's handlers, but keep
-  // the window listener registered exactly once (player state ticks often).
   const handlerRef = useRef<(action: string) => void>(() => {});
 
   handlerRef.current = (action: string) => {
     switch (action) {
-      case "open_downloads":
+      case MENU_ACTION.OPEN_DOWNLOADS:
         void openFolder();
         break;
-      case "new_download":
+      case MENU_ACTION.NEW_DOWNLOAD:
         navigateTo("download");
         break;
-      case "library":
+      case MENU_ACTION.LIBRARY:
         navigateTo("library");
         break;
-      case "queue":
+      case MENU_ACTION.QUEUE:
         navigateTo("queue");
         break;
-      case "settings":
+      case MENU_ACTION.SETTINGS:
         navigateTo("settings");
         break;
-      case "install_guide":
+      case MENU_ACTION.INSTALL_GUIDE:
         navigateTo("how-to-install");
         break;
-      case "play_pause":
-        player.toggle();
+      case MENU_ACTION.PLAY_PAUSE:
+        if (player.track) player.toggle();
         break;
-      case "previous":
-        player.prev();
+      case MENU_ACTION.PREVIOUS:
+        if (player.track) player.prev();
         break;
-      case "next":
-        player.next();
+      case MENU_ACTION.NEXT:
+        if (player.track) player.next();
         break;
-      case "toggle_lyrics":
+      case MENU_ACTION.TOGGLE_LYRICS:
         if (player.hasLyrics) player.setLyricsOpen(!player.lyricsOpen);
         break;
-      case "toggle_theme":
+      case MENU_ACTION.TOGGLE_THEME:
         toggleTheme();
         break;
-      case "import_urls":
+      case MENU_ACTION.IMPORT_URLS:
         void handleImportFromMenu();
         break;
       default:
+        if (process.env.NODE_ENV === "development") {
+          console.warn("[amdl] unknown native menu action:", action);
+        }
         break;
     }
   };
@@ -87,43 +88,8 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
     try {
       const file = await pickImportFile();
       if (!file) return;
-      const links = extractAppleMusicLinks(file.content);
-      if (links.length === 0) {
-        toast.error(t("download.import_empty"));
-        return;
-      }
-      let existing = "";
-      try {
-        existing = sessionStorage.getItem(PENDING_URLS_KEY) || "";
-      } catch {
-        /* ignore */
-      }
-      const merged = mergeLinkText(existing, links);
-      try {
-        sessionStorage.setItem(PENDING_URLS_KEY, merged.text);
-      } catch {
-        /* ignore */
-      }
-      if (merged.added > 0) {
-        toast.success(t("download.import_done", { count: merged.added }));
-      } else {
-        toast.info(t("download.import_none_new", { count: links.length - merged.added }));
-      }
-      if (activeRef.current === "download") {
-        // The download page is already mounted: let it pick up the merged text.
-        window.dispatchEvent(
-          new CustomEvent(IMPORT_URLS_EVENT, { detail: { text: merged.text } }),
-        );
-      } else {
-        // Navigating mounts the download page, so leave it a notice to toast.
-        try {
-          sessionStorage.setItem(
-            IMPORT_NOTICE_KEY,
-            JSON.stringify({ added: merged.added, found: links.length }),
-          );
-        } catch {
-          /* ignore */
-        }
+      const result = importFromText(file.content);
+      if (result && result.added > 0 && activeRef.current !== "download") {
         navigateTo("download");
       }
     } catch (err) {
@@ -134,17 +100,25 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
 
   useEffect(() => {
     const onMenu = (event: Event) => {
-      const detail = (event as CustomEvent<string>).detail;
+      const detail = (event as CustomEvent<MenuAction | string>).detail;
       if (typeof detail === "string" && detail) handlerRef.current(detail);
     };
     window.addEventListener(MENU_EVENT, onMenu);
     return () => window.removeEventListener(MENU_EVENT, onMenu);
   }, []);
 
-  // Rebuild the native menu whenever the UI language changes.
+  // The Rust shell seeds its menu from the persisted `ui_language`, so the
+  // initial render does not need a redundant rebuild; changes do.
+  const initialLocaleRef = useRef(locale);
   useEffect(() => {
+    if (locale === initialLocaleRef.current) return;
     void setMenuLocale(locale);
   }, [locale]);
+
+  const hasTrack = !!player.track;
+  useEffect(() => {
+    void setMenuState(hasTrack, player.hasLyrics);
+  }, [hasTrack, player.hasLyrics]);
 
   return null;
 }

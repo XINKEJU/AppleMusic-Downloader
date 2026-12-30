@@ -1,26 +1,12 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { DEFAULT_FORM, apiUrl, pickNativePath } from "../service";
+import { apiUrl, pickNativePath } from "../service";
 import { useI18n } from "../i18n";
-import type { FormState, DependencyCheckItem, DependencyCheckResponse } from "../service";
+import type { DependencyCheckItem, DependencyCheckResponse } from "../service";
+import { useAppStore } from "../appStore";
 import { useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
-
-function loadSettings(): FormState {
-  if (typeof window === "undefined") return DEFAULT_FORM;
-  return DEFAULT_FORM;
-}
-
-function saveSettings(form: FormState) {
-  const { urls, ...rest } = form;
-  void urls;
-  fetch(apiUrl("/api/settings"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(rest),
-  }).catch(() => {});
-}
 
 interface DepDownloadStatus {
   status: string;   // "downloading" | "extracting" | "ok" | "error" | "skipped"
@@ -29,69 +15,53 @@ interface DepDownloadStatus {
 }
 
 export default function Settings({ onNavigate }: { onNavigate?: (id: string) => void }) {
-  const { t, locale } = useI18n();
+  const { t, locale, setLocale } = useI18n();
   const { openFolder } = useFolderActions();
-  const [form, setForm] = useState<FormState>(loadSettings);
-  const [loaded, setLoaded] = useState(false);
+  const { settings: form, updateSetting: set } = useAppStore();
   const [deps, setDeps] = useState<DependencyCheckItem[]>([]);
   const [checking, setChecking] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DepDownloadStatus>>({});
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // ── auto-check deps & poll download progress ──────────
+  // ── auto-check deps & poll only while downloads are active ──
   useEffect(() => {
-    // Initial check
     fetch(apiUrl("/api/dependencies"))
       .then((r) => r.json())
       .then((data: DependencyCheckResponse) => setDeps(data.dependencies))
       .catch(() => {});
 
-    // Poll download progress while deps are being downloaded
+    const stopPolling = () => {
+      if (pollingRef.current) {
+        clearInterval(pollingRef.current);
+        pollingRef.current = null;
+      }
+    };
+
     const poll = () => {
       fetch(apiUrl("/api/dependencies/download-progress"))
         .then((r) => r.json())
         .then((data: { dependencies: Record<string, DepDownloadStatus> }) => {
+          const entries = Object.values(data.dependencies);
           setDownloadProgress(data.dependencies);
-          const allDone = Object.values(data.dependencies).every(
-            (d) => d.status === "ok" || d.status === "error" || d.status === "skipped"
+          // No active download/extract/winget work => do not poll forever.
+          const active = entries.some((d) =>
+            ["downloading", "extracting", "winget"].includes(d.status),
           );
-          // Recheck deps when downloads finish and stop polling
-          if (allDone && Object.keys(data.dependencies).length > 0) {
-            if (pollingRef.current) {
-              clearInterval(pollingRef.current);
-              pollingRef.current = null;
+          if (!active) {
+            stopPolling();
+            if (entries.length > 0) {
+              fetch(apiUrl("/api/dependencies"))
+                .then((r) => r.json())
+                .then((d: DependencyCheckResponse) => setDeps(d.dependencies))
+                .catch(() => {});
             }
-            fetch(apiUrl("/api/dependencies"))
-              .then((r) => r.json())
-              .then((d: DependencyCheckResponse) => setDeps(d.dependencies))
-              .catch(() => {});
           }
         })
-        .catch(() => {});
+        .catch(stopPolling);
     };
     poll();
     pollingRef.current = setInterval(poll, 3000);
-    return () => {
-      if (pollingRef.current) clearInterval(pollingRef.current);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!loaded) return;
-    const timer = setTimeout(() => saveSettings(form), 300);
-    return () => clearTimeout(timer);
-  }, [form, loaded]);
-
-  useEffect(() => {
-    fetch(apiUrl("/api/settings"))
-      .then((r) => r.json())
-      .then((data) => {
-        if (data && Object.keys(data).length > 0) {
-          setForm(() => ({ ...DEFAULT_FORM, ...data, urls: "" }));
-        }
-        setLoaded(true);
-      })
-      .catch(() => setLoaded(true));
+    return stopPolling;
   }, []);
 
   const checkDep = useCallback(async (name: string, path: string) => {
@@ -112,9 +82,6 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
 
   const getDep = (name: string): DependencyCheckItem | undefined =>
     deps.find((d) => d.name === name);
-
-  const set = (key: keyof FormState, value: string | boolean | number) =>
-    setForm((prev) => ({ ...prev, [key]: value }));
 
   const browseCookies = async () => {
     const picked = await pickNativePath("pick_cookies_file");
@@ -243,6 +210,12 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
           </Row>
           <Row label={t("settings.cover_size")}>
             <input className="input" type="number" min={50} max={5000} value={form.cover_size} onChange={(e) => set("cover_size", Number(e.target.value))} />
+          </Row>
+          <Row label={t("settings.ui_language")}>
+            <select className="input" value={locale} onChange={(e) => setLocale(e.target.value)}>
+              <option value="zh">中文</option>
+              <option value="en">English</option>
+            </select>
           </Row>
           <Row label={t("settings.language")}>
             <select className="input" value={form.language} onChange={(e) => set("language", e.target.value)}>

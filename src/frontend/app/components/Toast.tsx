@@ -5,6 +5,7 @@ import {
   useContext,
   useState,
   useCallback,
+  useMemo,
   useRef,
   type ReactNode,
 } from "react";
@@ -62,12 +63,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     [dismiss]
   );
 
-  const value: ToastContextValue = {
-    show,
-    success: useCallback((m, action) => show(m, "success", action), [show]),
-    error: useCallback((m, action) => show(m, "error", action), [show]),
-    info: useCallback((m, action) => show(m, "info", action), [show]),
-  };
+  const success = useCallback((m: string, action?: ToastAction) => show(m, "success", action), [show]);
+  const error = useCallback((m: string, action?: ToastAction) => show(m, "error", action), [show]);
+  const info = useCallback((m: string, action?: ToastAction) => show(m, "info", action), [show]);
+  const value = useMemo<ToastContextValue>(
+    () => ({ show, success, error, info }),
+    [show, success, error, info],
+  );
 
   return (
     <ToastContext.Provider value={value}>

@@ -127,34 +127,52 @@ pub fn ensure_writable_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Resolve a possibly relative user path against `cwd`, falling back to
-/// `fallback` (usually [`data_dir`]) when `cwd` is not writable.
-///
-/// Absolute paths are returned unchanged; the caller is expected to report a
-/// clear error if they are not writable.
-pub fn resolve_writable_dir_with(raw: &str, cwd: Option<&Path>, fallback: &Path) -> PathBuf {
-    let trimmed = raw.trim().trim_start_matches("./");
-    if trimmed.is_empty() {
-        return fallback.to_path_buf();
-    }
-    let candidate = Path::new(trimmed);
-    if candidate.is_absolute() {
-        return candidate.to_path_buf();
-    }
-    if let Some(cwd) = cwd {
-        let from_cwd = cwd.join(candidate);
-        if ensure_writable_dir(&from_cwd).is_ok() {
-            return from_cwd;
+/// Expand a leading `~` / `~/` / `~\\` to the current user's home directory.
+/// Other inputs are returned as-is, trimmed.
+pub fn expand_tilde(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            let rest = trimmed[1..].trim_start_matches(['/', '\\']);
+            let mut path = PathBuf::from(home);
+            if !rest.is_empty() {
+                path.push(rest);
+            }
+            return path;
         }
     }
-    fallback.join(candidate)
+    PathBuf::from(trimmed)
 }
 
-/// Resolve `output_path` / `temp_path` from settings into a writable directory.
+/// Resolve a user-supplied directory path purely (no filesystem writes).
+///
+/// - `""` / `"./"` → `base`
+/// - `~` / `~/...` → home directory (via [`expand_tilde`])
+/// - absolute path → unchanged
+/// - relative path (including `./Apple Music`) → `base.join(path)`
+///
+/// `base` is chosen by the caller: the desktop app and embedded server pass
+/// [`data_dir`], CLI callers may pass their own working directory. Keeping this
+/// pure means path display, "Open Downloads Folder" and the download engine
+/// always agree, without probe files or hidden CWD dependence.
+pub fn resolve_user_path(raw: &str, base: &Path) -> PathBuf {
+    let trimmed = raw.trim().trim_start_matches("./").trim();
+    if trimmed.is_empty() {
+        return base.to_path_buf();
+    }
+    let candidate = expand_tilde(trimmed);
+    if candidate.is_absolute() {
+        candidate
+    } else {
+        base.join(candidate)
+    }
+}
+
+/// Resolve `output_path` / `temp_path` from settings into a directory anchored
+/// at [`data_dir`]. Callers that create the directory should also call
+/// [`ensure_writable_dir`] so read-only locations fail with a clear error.
 pub fn resolve_writable_dir(raw: &str) -> PathBuf {
-    let fallback = data_dir();
-    let cwd = std::env::current_dir().ok();
-    resolve_writable_dir_with(raw, cwd.as_deref(), &fallback)
+    resolve_user_path(raw, &data_dir())
 }
 
 /// Well-known package manager directories searched in addition to `PATH`
@@ -230,20 +248,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn relative_path_falls_back_when_cwd_is_read_only() {
-        let fallback = std::env::temp_dir().join(format!("amdl-fallback-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&fallback);
-        let resolved =
-            resolve_writable_dir_with("./Apple Music", Some(Path::new("/")), &fallback);
-        assert_eq!(resolved, fallback.join("Apple Music"));
-        assert!(ensure_writable_dir(&resolved).is_ok());
+    fn resolve_user_path_is_pure_and_unifies_tilde_dot_and_absolute() {
+        let base = Path::new("/tmp/amdl-base");
+        assert_eq!(resolve_user_path("", base), base);
+        assert_eq!(resolve_user_path("  ./  ", base), base);
+        assert_eq!(resolve_user_path("./Apple Music", base), base.join("Apple Music"));
+        assert_eq!(resolve_user_path("nested/out", base), base.join("nested/out"));
+        assert_eq!(resolve_user_path("/abs/Music", base), PathBuf::from("/abs/Music"));
+        assert!(!base.join("Apple Music").exists(), "pure resolution must not create directories");
+
+        let guard = temp_env("HOME", "/tmp/amdl-fake-home");
         assert_eq!(
-            resolve_writable_dir_with("/opt/absolute", Some(Path::new("/")), &fallback),
-            PathBuf::from("/opt/absolute")
+            resolve_user_path("~/Music", base),
+            PathBuf::from("/tmp/amdl-fake-home/Music")
         );
-        let _ = std::fs::remove_dir_all(&fallback);
+        assert_eq!(expand_tilde("~"), PathBuf::from("/tmp/amdl-fake-home"));
+        drop(guard);
     }
 
     #[cfg(unix)]

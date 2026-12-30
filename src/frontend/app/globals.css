@@ -911,7 +911,9 @@ input[type="checkbox"]:indeterminate::after {
   gap: 10px;
   flex: none;
   padding: 18px 16px 12px;
-  -webkit-app-region: drag;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .sidebar-logo {
@@ -2404,19 +2406,33 @@ input[type="range"].progress-range:disabled {
    Desktop chrome & link tools
    ══════════════════════════════════════════════════════════════ */
 
-/* macOS overlay title bar: the sidebar extends under the traffic lights and
-   the brand block doubles as the window drag region. */
+/* macOS overlay title bar: the sidebar extends under the traffic lights.
+   `.am-window-drag` is mounted on every page (including the install guide,
+   which has no sidebar) so the window is always draggable; the brand block is
+   an additional drag region for clicks below the traffic lights. */
+.is-tauri-macos .am-shell {
+  position: relative;
+}
+.am-window-drag {
+  display: none;
+}
+.is-tauri-macos .am-window-drag {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 28px;
+  z-index: 40;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
 .is-tauri-macos .sidebar-brand {
   padding-top: 42px;
 }
 .is-tauri-macos .page-wrap {
   padding-top: 30px;
-}
-
-.sidebar-brand {
-  cursor: default;
-  user-select: none;
-  -webkit-user-select: none;
 }
 
 .sidebar-folder-btn {

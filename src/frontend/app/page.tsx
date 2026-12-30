@@ -70,6 +70,9 @@ export default function Page() {
     <PlayerProvider>
       <DesktopBridge active={active} />
       <div className="am-shell">
+        {/* Always-present drag strip: the install-guide page has no sidebar,
+            so without this the Overlay-titlebar window cannot be dragged. */}
+        <div className="am-window-drag" data-tauri-drag-region="deep" aria-hidden="true" />
         {active === "how-to-install" ? (
           <HowToInstallDependencies onBack={() => setActive("settings")} />
         ) : (

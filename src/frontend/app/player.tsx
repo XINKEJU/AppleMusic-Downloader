@@ -14,11 +14,35 @@ import {
   apiUrl,
   fetchLyrics,
   preparePlayback,
-  type LibrarySong,
   type LyricsResponse,
 } from "./service";
 import { useI18n } from "./i18n";
 import { useToast } from "./components/Toast";
+import { TrackArtwork } from "./components/TrackArtwork";
+import { LyricsDrawer } from "./components/LyricsDrawer";
+import {
+  LYRICS_CACHE_KEY,
+  LYRICS_CACHE_MAX,
+  LYRICS_CACHE_TTL_MS,
+  MAX_PREVIEW_SECONDS,
+  STORAGE_KEY,
+  canPlayTrack,
+  catalogIdFor,
+  fmtTime,
+  hashString,
+  lrcToPlain,
+  parseLrc,
+  readCachedLyrics,
+  readLyricsStore,
+  readPersisted,
+  trackTints,
+  uniquePlayable,
+  writeCachedLyrics,
+  type PersistedLyricsEntry,
+  type PersistedPlayer,
+  type PlayerTrack,
+  type SyncedLine,
+} from "./playerUtils";
 
 /**
  * Global player.
@@ -32,14 +56,9 @@ import { useToast } from "./components/Toast";
  * app/webview reload restores the session.
  */
 
-export type PlayerTrack = LibrarySong;
+export type { PlayerTrack } from "./playerUtils";
+export { canPlayTrack } from "./playerUtils";
 export type PlaybackSource = "full" | "preview";
-
-const STORAGE_KEY = "amdl_player_v1";
-const MAX_PREVIEW_SECONDS = 30;
-const LYRICS_CACHE_KEY = "amdl_lyrics_v1";
-const LYRICS_CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
-const LYRICS_CACHE_MAX = 80;
 
 interface PlayerContextValue {
   track: PlayerTrack | null;
@@ -77,196 +96,6 @@ export function usePlayer(): PlayerContextValue {
 }
 
 /** Catalog song id usable for full-track preparation and lyrics lookup. */
-function catalogIdFor(track: PlayerTrack | null | undefined): string | null {
-  if (!track) return null;
-  const catalogId = track.catalog_id?.trim();
-  if (catalogId && /^\d{1,32}$/.test(catalogId)) return catalogId;
-  const id = track.id?.trim() ?? "";
-  return /^\d{1,32}$/.test(id) ? id : null;
-}
-
-/**
- * Whether a track can be played at all: either its catalog id (full track via
- * the playback cache) or a 30-second preview URL is available.
- */
-export function canPlayTrack(value: PlayerTrack | null | undefined): value is PlayerTrack {
-  if (!value || typeof value.id !== "string") return false;
-  return !!catalogIdFor(value) || !!value.preview_url;
-}
-
-interface PersistedPlayer {
-  track?: PlayerTrack | null;
-  queue?: PlayerTrack[];
-  position?: number;
-  volume?: number;
-  lyricsOpen?: boolean;
-}
-
-function readPersisted(): PersistedPlayer {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const data = JSON.parse(raw) as PersistedPlayer;
-    return data && typeof data === "object" ? data : {};
-  } catch {
-    return {};
-  }
-}
-
-function uniquePlayable(list: PlayerTrack[]): PlayerTrack[] {
-  const seen = new Set<string>();
-  const out: PlayerTrack[] = [];
-  for (const item of list) {
-    if (!canPlayTrack(item) || seen.has(item.id)) continue;
-    seen.add(item.id);
-    out.push(item);
-  }
-  return out;
-}
-
-function fmtTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-// ── artwork tints (Apple Music style colour pairs derived from the track) ──
-
-const TRACK_TINTS: Array<[string, string]> = [
-  ["#fa233b", "#ff6482"],
-  ["#0a84ff", "#64d2ff"],
-  ["#ff7a1a", "#ffb340"],
-  ["#7c5cff", "#bf9bff"],
-  ["#14b8a6", "#5eead4"],
-  ["#db2777", "#f472b6"],
-  ["#f59e0b", "#fbbf24"],
-];
-
-function hashString(value: string): number {
-  let hash = 0;
-  for (let i = 0; i < value.length; i++) {
-    hash = (hash * 31 + value.charCodeAt(i)) >>> 0;
-  }
-  return hash;
-}
-
-function trackTints(track: PlayerTrack): [string, string] {
-  const key = `${track.id}|${track.title}|${track.artist}`;
-  return TRACK_TINTS[hashString(key) % TRACK_TINTS.length];
-}
-
-function TrackArtwork({
-  track,
-  className,
-  iconSize = 18,
-}: {
-  track: PlayerTrack;
-  className?: string;
-  iconSize?: number;
-}) {
-  const [failed, setFailed] = useState(false);
-  const [a, b] = trackTints(track);
-  const showImg = !!track.artwork_url && !failed;
-  return (
-    <div
-      className={className}
-      style={{ background: showImg ? undefined : `linear-gradient(145deg, ${b}, ${a})` }}
-    >
-      {showImg ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={track.artwork_url as string}
-          alt=""
-          className="h-full w-full object-cover"
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <span className="art-fallback">
-          <svg width={iconSize} height={iconSize} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9 18V5l12-2v13" />
-            <circle cx="6" cy="18" r="3" />
-            <circle cx="18" cy="16" r="3" />
-          </svg>
-        </span>
-      )}
-    </div>
-  );
-}
-
-// ── persistent lyrics cache (localStorage, LRU-capped) ────────────────────
-
-interface PersistedLyricsEntry {
-  ts: number;
-  data: LyricsResponse;
-}
-
-function readLyricsStore(): Record<string, PersistedLyricsEntry> {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = localStorage.getItem(LYRICS_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, PersistedLyricsEntry>;
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function readCachedLyrics(id: string): LyricsResponse | null {
-  const entry = readLyricsStore()[id];
-  if (!entry || typeof entry.ts !== "number" || !entry.data) return null;
-  if (Date.now() - entry.ts > LYRICS_CACHE_TTL_MS) return null;
-  return entry.data;
-}
-
-function writeCachedLyrics(id: string, data: LyricsResponse) {
-  // Only positive results are cached: "no lyrics" is often transient.
-  if (!data.has_lyrics) return;
-  if (typeof window === "undefined") return;
-  try {
-    const store = readLyricsStore();
-    store[id] = { ts: Date.now(), data };
-    const kept = Object.entries(store)
-      .sort((a, b) => b[1].ts - a[1].ts)
-      .slice(0, LYRICS_CACHE_MAX);
-    localStorage.setItem(LYRICS_CACHE_KEY, JSON.stringify(Object.fromEntries(kept)));
-  } catch {
-    /* quota exceeded — memory cache still works for this session */
-  }
-}
-
-/** Strip LRC timestamps when only synced lyrics are available. */
-function lrcToPlain(synced: string): string {
-  return synced
-    .split(/\r?\n/)
-    .map((line) => line.replace(/^(\[[^\]]+\])+/g, "").trim())
-    .join("\n")
-    .trim();
-}
-
-interface SyncedLine {
-  /** Start time in seconds. */
-  time: number;
-  text: string;
-}
-
-/** Parse `[mm:ss.xx]text` LRC lines into timed entries (order preserved). */
-function parseLrc(synced: string): SyncedLine[] {
-  const out: SyncedLine[] = [];
-  for (const raw of synced.split(/\r?\n/)) {
-    const match = raw.match(/^\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)$/);
-    if (!match) continue;
-    const text = match[4].trim();
-    if (!text) continue;
-    const fractionRaw = match[3] ?? "";
-    const fraction = fractionRaw ? Number(fractionRaw) / 10 ** fractionRaw.length : 0;
-    out.push({ time: Number(match[1]) * 60 + Number(match[2]) + fraction, text });
-  }
-  return out;
-}
-
 export function PlayerProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   const toast = useToast();
@@ -885,97 +714,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         }}
       />
       {lyricsOpen && track && (
-        <aside className="lyrics-drawer" aria-label={t("lyrics.title")}>
-          <div
-            className="lyrics-glow"
-            aria-hidden="true"
-            style={{
-              background: `radial-gradient(130% 55% at 50% 0%, ${trackTints(track)[0]} 0%, transparent 65%)`,
-            }}
-          />
-          <div className="lyrics-header">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="eyebrow">{t("lyrics.title")}</span>
-            </div>
-            <button
-              className="icon-btn shrink-0"
-              onClick={() => setLyricsOpen(false)}
-              title={t("lyrics.close")}
-              aria-label={t("lyrics.close")}
-            >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-          </div>
-          <div
-            className="lyrics-body thin-scroll"
-            ref={lyricsBodyRef}
-            onWheel={() => {
-              userScrollAtRef.current = Date.now();
-            }}
-            onTouchMove={() => {
-              userScrollAtRef.current = Date.now();
-            }}
-          >
-            <div className="lyrics-hero">
-              <TrackArtwork key={track.id} track={track} className="lyrics-hero-art" iconSize={26} />
-              <div className="min-w-0">
-                <div className="lyrics-hero-title" title={track.title}>{track.title}</div>
-                <div className="lyrics-hero-artist" title={`${track.artist}${track.album ? ` — ${track.album}` : ""}`}>
-                  {track.artist}
-                  {track.album ? ` · ${track.album}` : ""}
-                </div>
-              </div>
-            </div>
-            {lyricsLoading && (
-              <div className="lyrics-state">
-                {t("lyrics.loading")}
-              </div>
-            )}
-            {!lyricsLoading && lyricsError && (
-              <div className="lyrics-state is-error">
-                {t("lyrics.failed", { detail: lyricsError })}
-              </div>
-            )}
-            {!lyricsLoading && !lyricsError && !hasLyricsContent && (
-              <div className="lyrics-state">
-                {t("lyrics.empty")}
-              </div>
-            )}
-            {!lyricsLoading && !lyricsError && syncedLines.length > 0 && (
-              <div>
-                {syncedLines.map((line, index) => (
-                  <p
-                    key={`${index}-${line.time}`}
-                    ref={(el) => {
-                      if (el) lyricLineRefs.current.set(index, el);
-                      else lyricLineRefs.current.delete(index);
-                    }}
-                    className={`lyrics-line is-sync${index === activeLine ? " is-active" : ""}`}
-                    data-time={line.time}
-                  >
-                    {line.text}
-                  </p>
-                ))}
-              </div>
-            )}
-            {!lyricsLoading && !lyricsError && syncedLines.length === 0 && lyricsText && (
-              <div>
-                {lyricsText.split("\n").map((line, index) =>
-                  line.trim() ? (
-                    <p key={index} className="lyrics-line">
-                      {line}
-                    </p>
-                  ) : (
-                    <div key={index} className="lyrics-gap" />
-                  ),
-                )}
-              </div>
-            )}
-          </div>
-        </aside>
+        <LyricsDrawer
+          track={track}
+          lyricsLoading={lyricsLoading}
+          lyricsError={lyricsError}
+          hasLyricsContent={hasLyricsContent}
+          syncedLines={syncedLines}
+          lyricsText={lyricsText}
+          activeLine={activeLine}
+          lyricsBodyRef={lyricsBodyRef}
+          lyricLineRefs={lyricLineRefs}
+          userScrollAtRef={userScrollAtRef}
+          onClose={() => setLyricsOpen(false)}
+        />
       )}
     </PlayerContext.Provider>
   );
