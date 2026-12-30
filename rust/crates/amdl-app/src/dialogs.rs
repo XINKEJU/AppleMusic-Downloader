@@ -8,6 +8,9 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 const MAX_IMPORT_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const AUDIO_FILTER_EXTENSIONS: &[&str] = &[
+    "m4a", "mp4", "mp3", "aac", "flac", "wav", "ogg", "opus", "aiff", "aif", "alac", "wma",
+];
 
 #[derive(Debug, serde::Serialize)]
 pub struct ImportedTextFile {
@@ -128,6 +131,27 @@ pub async fn pick_import_file(app: AppHandle) -> Result<Option<ImportedTextFile>
         path: path.to_string_lossy().to_string(),
         content,
     }))
+}
+
+/// Pick one or more audio files to import into the local music library.
+#[tauri::command]
+pub async fn pick_audio_files(app: AppHandle) -> Result<Option<Vec<String>>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("Audio", AUDIO_FILTER_EXTENSIONS)
+        .pick_files(move |files| {
+            let _ = tx.send(files);
+        });
+    let files = rx.await.map_err(|e| format!("文件对话框已关闭：{e}"))?;
+    Ok(Some(
+        files
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|file| file.into_path().ok())
+            .map(|path| path.to_string_lossy().to_string())
+            .collect(),
+    ))
 }
 
 /// Show a native save dialog and write UTF-8 text to the chosen file.

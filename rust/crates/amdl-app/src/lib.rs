@@ -26,10 +26,10 @@ pub use menu::MENU_ACTIONS;
 pub const WINDOW_TITLE: &str = "Apple Music Downloader";
 /// Default content size of the main window. The app has few screens, so a
 /// compact window keeps the tool feeling light instead of a mostly-empty canvas.
-pub const MAIN_WINDOW_WIDTH: f64 = 940.0;
-pub const MAIN_WINDOW_HEIGHT: f64 = 660.0;
-pub const MIN_WINDOW_WIDTH: f64 = 760.0;
-pub const MIN_WINDOW_HEIGHT: f64 = 540.0;
+pub const MAIN_WINDOW_WIDTH: f64 = 1180.0;
+pub const MAIN_WINDOW_HEIGHT: f64 = 780.0;
+pub const MIN_WINDOW_WIDTH: f64 = 900.0;
+pub const MIN_WINDOW_HEIGHT: f64 = 620.0;
 
 /// Locate the Next.js static export (`out/index.html`).
 ///
@@ -158,6 +158,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             dialogs::pick_output_dir,
             dialogs::pick_save_path,
             dialogs::pick_import_file,
+            dialogs::pick_audio_files,
             dialogs::save_text_file,
             auth::apple_login,
             auth::apple_logout,
@@ -240,8 +241,8 @@ mod tests {
 
     #[test]
     fn main_window_is_compact_and_resizable_above_a_floor() {
-        assert_eq!((MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT), (940.0, 660.0));
-        assert_eq!((MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (760.0, 540.0));
+        assert_eq!((MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT), (1180.0, 780.0));
+        assert_eq!((MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (900.0, 620.0));
         const { assert!(MIN_WINDOW_WIDTH < MAIN_WINDOW_WIDTH && MIN_WINDOW_HEIGHT < MAIN_WINDOW_HEIGHT) };
     }
 

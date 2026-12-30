@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Sidebar from "./components/sidebar";
+import LocalMusic from "./components/localMusic";
 import Download from "./components/download";
 import Library from "./components/library";
 import Queue from "./components/queue";
@@ -11,9 +12,9 @@ import DesktopBridge from "./components/DesktopBridge";
 import { PlayerBar, PlayerProvider } from "./player";
 import { NAVIGATE_EVENT, type DesktopPage } from "./desktop";
 
-type PageId = "download" | "library" | "queue" | "settings" | "how-to-install";
-const PERSISTED_PAGES = ["download", "library", "queue", "settings"] as const;
-const ALL_PAGES: readonly PageId[] = ["download", "library", "queue", "settings", "how-to-install"];
+type PageId = "local" | "download" | "library" | "queue" | "settings" | "how-to-install";
+const PERSISTED_PAGES = ["local", "download", "library", "queue", "settings"] as const;
+const ALL_PAGES: readonly PageId[] = ["local", "download", "library", "queue", "settings", "how-to-install"];
 const PAGE_KEY = "amdl_page_v1";
 
 function isPersistedPage(value: string | null): value is (typeof PERSISTED_PAGES)[number] {
@@ -25,7 +26,7 @@ function isPageId(value: unknown): value is PageId {
 }
 
 export default function Page() {
-  const [active, setActive] = useState<PageId>("download");
+  const [active, setActive] = useState<PageId>("local");
   const [ready, setReady] = useState(false);
 
   // Deep link (`?page=library`) wins; otherwise reopen the last visited page.
@@ -81,6 +82,9 @@ export default function Page() {
               <Sidebar active={active} onNavigate={(id) => setActive(id as PageId)} />
               <main className="am-main">
                 <div className="am-page-host">
+                  {active === "local" && (
+                    <LocalMusic onNavigate={(id) => setActive(id as PageId)} />
+                  )}
                   {active === "download" && (
                     <Download onNavigate={(id) => setActive(id as PageId)} />
                   )}

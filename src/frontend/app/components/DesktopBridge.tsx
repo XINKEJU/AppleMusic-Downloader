@@ -10,20 +10,23 @@ import {
   MENU_ACTION,
   MENU_EVENT,
   navigateTo,
+  notifyLocalLibraryChanged,
+  pickAudioFiles,
   pickImportFile,
+  pickOutputDir,
   setMenuLocale,
   setMenuState,
   useFolderActions,
   type DesktopPage,
   type MenuAction,
 } from "../desktop";
+import { exportLocalSongs, importLocalPaths } from "../service";
 
 /**
  * Invisible bridge connecting the native macOS menu bar to the React app.
  * Menu clicks arrive as `amdl-menu` CustomEvents (dispatched by the Tauri
  * shell) and are routed through `MENU_ACTION` to navigation, player, theme,
- * folder opening and link importing. The native menu labels and playback item
- * enabled states stay in sync with the app state.
+ * folder opening, link importing and local song import/export.
  */
 export default function DesktopBridge({ active }: { active: DesktopPage }) {
   const { t, locale } = useI18n();
@@ -45,6 +48,9 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
         break;
       case MENU_ACTION.NEW_DOWNLOAD:
         navigateTo("download");
+        break;
+      case MENU_ACTION.LOCAL_MUSIC:
+        navigateTo("local");
         break;
       case MENU_ACTION.LIBRARY:
         navigateTo("library");
@@ -76,6 +82,12 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
       case MENU_ACTION.IMPORT_URLS:
         void handleImportFromMenu();
         break;
+      case MENU_ACTION.IMPORT_SONGS:
+        void handleImportSongs();
+        break;
+      case MENU_ACTION.EXPORT_SONGS:
+        void handleExportSongs();
+        break;
       default:
         if (process.env.NODE_ENV === "development") {
           console.warn("[amdl] unknown native menu action:", action);
@@ -95,6 +107,49 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       toast.error(t("download.import_failed", { detail }));
+    }
+  }
+
+  async function handleImportSongs() {
+    try {
+      const paths = await pickAudioFiles();
+      if (!paths || paths.length === 0) return;
+      const res = await importLocalPaths(paths);
+      notifyLocalLibraryChanged();
+      if (activeRef.current !== "local") navigateTo("local");
+      if (res.added > 0) {
+        toast.success(t("local.import_done", { count: res.added, skipped: res.skipped }));
+      } else {
+        toast.info(t("local.import_none_new", { count: res.skipped }));
+      }
+      if (res.errors.length > 0) {
+        toast.error(t("local.import_some_failed", { detail: res.errors.slice(0, 2).join("; ") }));
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      toast.error(t("local.import_failed", { detail }));
+    }
+  }
+
+  async function handleExportSongs() {
+    try {
+      const dir = await pickOutputDir();
+      if (!dir) return;
+      const res = await exportLocalSongs(undefined, dir);
+      if (res.count > 0) {
+        toast.success(t("local.export_done", { count: res.count, path: res.directory }), {
+          label: t("common.open_folder_short"),
+          onClick: () => { void openFolder(res.directory); },
+        });
+      } else {
+        toast.info(t("local.export_empty"));
+      }
+      if (res.errors.length > 0) {
+        toast.error(t("local.export_some_failed", { detail: res.errors.slice(0, 2).join("; ") }));
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      toast.error(t("local.export_failed", { detail }));
     }
   }
 

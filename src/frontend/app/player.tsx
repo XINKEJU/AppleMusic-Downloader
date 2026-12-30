@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import {
-  apiUrl,
+  mediaUrl,
   fetchLyrics,
   preparePlayback,
   type LyricsResponse,
@@ -30,6 +30,7 @@ import {
   catalogIdFor,
   fmtTime,
   hashString,
+  isLocalTrack,
   lrcToPlain,
   parseLrc,
   readCachedLyrics,
@@ -49,16 +50,16 @@ import {
  *
  * The <audio> element lives here (outside the page components) so playback
  * keeps running when the user switches pages, refreshes the library or
- * starts downloads. Full tracks are prepared on demand through the server's
- * decrypted playback cache (`/api/playback/prepare` -> `/api/playback/audio`),
- * falling back to the 30-second preview when preparation fails. Track, queue,
- * position, volume and lyrics-panel state are persisted to localStorage so an
- * app/webview reload restores the session.
+ * starts downloads. Downloaded/imported local files stream directly from disk
+ * (`/api/local/audio/{id}`) with zero preparation; online catalog songs are
+ * prepared through the server's decrypted playback cache, falling back to the
+ * 30-second preview. Track, queue, position, volume and lyrics-panel state are
+ * persisted to localStorage so an app/webview reload restores the session.
  */
 
 export type { PlayerTrack } from "./playerUtils";
-export { canPlayTrack } from "./playerUtils";
-export type PlaybackSource = "full" | "preview";
+export { canPlayTrack, isLocalTrack } from "./playerUtils";
+export type PlaybackSource = "local" | "full" | "preview";
 
 interface PlayerContextValue {
   track: PlayerTrack | null;
@@ -174,15 +175,25 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   /**
-   * Start audio for `next`: prefer the full decrypted track from the playback
-   * cache; while it is being prepared show the "preparing" state; fall back to
-   * the 30-second preview when preparation fails (or no catalog id exists).
+   * Start audio for `next`: local downloaded/imported files play immediately
+   * from disk; online catalog songs are prepared into the decrypted playback
+   * cache with a 30-second preview fallback.
    */
   const beginPlayback = useCallback(
     (next: PlayerTrack, autoplay: boolean, startAt = 0, opts?: { silent?: boolean }) => {
       const seq = ++playSeqRef.current;
       prepareAbortRef.current?.abort();
       prepareAbortRef.current = null;
+
+      if (isLocalTrack(next) && next.audio_url) {
+        preparingRef.current = false;
+        setPreparing(false);
+        sourceRef.current = "local";
+        setSource("local");
+        pendingSeekRef.current = Math.max(0, startAt);
+        loadUrlIntoAudio(mediaUrl(next.audio_url), autoplay);
+        return;
+      }
 
       const startPreview = (reason?: string) => {
         if (seq !== playSeqRef.current) return;
@@ -193,7 +204,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           sourceRef.current = "preview";
           setSource("preview");
           pendingSeekRef.current = Math.min(startAt, MAX_PREVIEW_SECONDS);
-          loadUrlIntoAudio(preview, autoplay);
+          loadUrlIntoAudio(mediaUrl(preview), autoplay);
           if (reason && !opts?.silent) {
             toast.info(t("player.fallback_preview"));
           }
@@ -234,7 +245,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           sourceRef.current = "full";
           setSource("full");
           pendingSeekRef.current = startAt > 0 ? startAt : 0;
-          loadUrlIntoAudio(apiUrl(res.url), autoplay);
+          loadUrlIntoAudio(mediaUrl(res.url), autoplay);
         })
         .catch((err) => {
           if (seq !== playSeqRef.current) return;
@@ -844,6 +855,11 @@ export function PlayerBar() {
       </div>
 
       <div className="player-right">
+        {player.source === "local" && (
+          <span className="badge badge-success player-badge shrink-0">
+            {t("player.local_badge")}
+          </span>
+        )}
         {player.source === "preview" && (
           <span className="badge badge-muted player-badge shrink-0">
             {t("player.preview_badge")}

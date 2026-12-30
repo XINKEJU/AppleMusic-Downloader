@@ -16,6 +16,19 @@ import { useToast } from "./Toast";
 import { useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
 
+function LocalMusicIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="13" rx="2" />
+      <path d="M8 21h8" />
+      <path d="M12 17v4" />
+      <path d="M10 12V8l5-1v4" />
+      <circle cx="8.7" cy="12" r="1.4" />
+      <circle cx="13.7" cy="11" r="1.4" />
+    </svg>
+  );
+}
+
 function LibraryIcon() {
   return (
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
@@ -172,6 +185,7 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
         <div className="sidebar-scroll thin-scroll">
           <div className="sidebar-section">
             <div className="sidebar-section-title">{t("sidebar.group.library")}</div>
+            {navItem("local", t("nav.local"), <LocalMusicIcon />)}
             {navItem("library", t("nav.library"), <LibraryIcon />)}
           </div>
           <div className="sidebar-section">

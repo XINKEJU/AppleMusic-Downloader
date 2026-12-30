@@ -20,6 +20,7 @@ pub mod hls;
 pub mod interface;
 pub mod itunes;
 pub mod library;
+pub mod local_library;
 pub mod lyrics;
 pub mod m3u8;
 pub mod options;

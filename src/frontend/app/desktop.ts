@@ -10,16 +10,21 @@ import { linksToM3u8, linksToText } from "./links";
 
 export const NAVIGATE_EVENT = "amdl-navigate";
 export const MENU_EVENT = "amdl-menu";
+/** Emitted when a download finishes or the local song library changes. */
+export const LOCAL_LIBRARY_CHANGED_EVENT = "amdl-local-library-changed";
 /** Crash-recovery cache for unsent link lines; not a cross-page message bus. */
 export const PENDING_URLS_KEY = "amdl_pending_urls";
 
-export type DesktopPage = "download" | "library" | "queue" | "settings" | "how-to-install";
+export type DesktopPage = "local" | "download" | "library" | "queue" | "settings" | "how-to-install";
 
 /** Mirrors `MENU_ACTION_*` in `rust/crates/amdl-app/src/menu.rs`. */
 export const MENU_ACTION = {
   OPEN_DOWNLOADS: "open_downloads",
   NEW_DOWNLOAD: "new_download",
   IMPORT_URLS: "import_urls",
+  IMPORT_SONGS: "import_songs",
+  EXPORT_SONGS: "export_songs",
+  LOCAL_MUSIC: "local_music",
   LIBRARY: "library",
   QUEUE: "queue",
   SETTINGS: "settings",
@@ -37,6 +42,11 @@ export type MenuAction = (typeof MENU_ACTION)[keyof typeof MENU_ACTION];
 export function navigateTo(page: DesktopPage): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent<string>(NAVIGATE_EVENT, { detail: page }));
+}
+
+export function notifyLocalLibraryChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(LOCAL_LIBRARY_CHANGED_EVENT));
 }
 
 // ── Tauri 命令封装 ────────────────────────────────────────────
@@ -61,6 +71,22 @@ export async function revealPath(path: string): Promise<string> {
 export async function pickImportFile(): Promise<ImportedTextFile | null> {
   if (!isTauri()) return null;
   return (await tauriInvoke<ImportedTextFile | null>("pick_import_file")) ?? null;
+}
+
+/** Native folder picker (used for folder import and song export). */
+export async function pickOutputDir(): Promise<string | null> {
+  if (!isTauri()) return null;
+  try {
+    return (await tauriInvoke<string | null>("pick_output_dir")) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Native multi-select picker for local audio files; null when cancelled. */
+export async function pickAudioFiles(): Promise<string[] | null> {
+  if (!isTauri()) return null;
+  return (await tauriInvoke<string[] | null>("pick_audio_files")) ?? null;
 }
 
 /** Native save dialog; returns the chosen path or null. */

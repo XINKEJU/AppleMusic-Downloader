@@ -14,6 +14,7 @@ fn main() {
                 "open_output_folder",
                 "reveal_path",
                 "pick_import_file",
+                "pick_audio_files",
                 "save_text_file",
                 "set_menu_locale",
                 "set_menu_state",

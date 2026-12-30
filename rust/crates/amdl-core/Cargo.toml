@@ -29,3 +29,4 @@ tar.workspace = true
 lzma-rs.workspace = true
 zip.workspace = true
 rusqlite = { version = "0.32", features = ["bundled"] }
+lofty.workspace = true

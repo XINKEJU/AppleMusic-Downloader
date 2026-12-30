@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { mediaUrl } from "../service";
 import { trackTints, type PlayerTrack } from "../playerUtils";
 
 /** Artwork with a deterministic Apple Music-style gradient fallback. */
@@ -14,8 +15,13 @@ export function TrackArtwork({
   iconSize?: number;
 }) {
   const [failed, setFailed] = useState(false);
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    setFailed(false);
+    setSrc(track.artwork_url ? mediaUrl(track.artwork_url) : null);
+  }, [track.artwork_url]);
   const [a, b] = trackTints(track);
-  const showImg = !!track.artwork_url && !failed;
+  const showImg = !!src && !failed;
   return (
     <div
       className={className}
@@ -24,7 +30,7 @@ export function TrackArtwork({
       {showImg ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          src={track.artwork_url as string}
+          src={src}
           alt=""
           className="h-full w-full object-cover"
           onError={() => setFailed(true)}

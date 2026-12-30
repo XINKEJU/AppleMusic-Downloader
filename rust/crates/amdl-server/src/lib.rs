@@ -26,6 +26,7 @@ use amdl_core::task::{DownloadExecutor, TaskManager, TaskStatus};
 use amdl_core::{deps, ApiInfo, VERSION};
 
 pub mod library;
+pub mod local_library;
 pub mod playback;
 
 /// Tasks are serialised at the manager level: `options.max_concurrent_downloads`
@@ -201,6 +202,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/lyrics", get(library::lyrics_for_song))
         .route("/api/playback/prepare", post(playback::prepare_playback))
         .route("/api/playback/audio/{id}", get(playback::playback_audio))
+        .route("/api/local/tracks", get(local_library::list_tracks))
+        .route("/api/local/tracks/{id}", delete(local_library::remove_track))
+        .route("/api/local/import", post(local_library::import_tracks))
+        .route("/api/local/export", post(local_library::export_tracks))
+        .route("/api/local/audio/{id}", get(local_library::local_audio))
+        .route("/api/local/artwork/{id}", get(local_library::local_artwork))
         .route("/api/dependencies", get(check_dependencies))
         .route("/api/dependencies/download-progress", get(dep_progress))
         .route("/api/system/check-update", get(check_update))

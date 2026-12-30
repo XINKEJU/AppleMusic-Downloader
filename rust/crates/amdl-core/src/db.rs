@@ -80,6 +80,14 @@ CREATE TABLE IF NOT EXISTS lyrics (
     payload TEXT NOT NULL,
     fetched_at INTEGER NOT NULL
 );
+
+-- Audio files present on local disk (downloaded or explicitly imported).
+CREATE TABLE IF NOT EXISTS local_tracks (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    payload TEXT NOT NULL,
+    added_at INTEGER NOT NULL
+);
 "#;
 
 /// Current wall-clock time in seconds since the Unix epoch.
@@ -504,6 +512,71 @@ impl Store {
         let conn = self.lock();
         conn.execute("DELETE FROM lyrics", [])?;
         Ok(())
+    }
+
+    // ── local audio library ──────────────────────────────────────────────
+
+    pub fn upsert_local_tracks(&self, tracks: &[crate::local_library::LocalTrack]) -> rusqlite::Result<()> {
+        if tracks.is_empty() {
+            return Ok(());
+        }
+        let mut guard = self.lock();
+        let tx = guard.transaction()?;
+        for track in tracks {
+            let payload = serde_json::to_string(track).unwrap_or_default();
+            tx.execute(
+                "INSERT INTO local_tracks (id, path, payload, added_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(path) DO UPDATE SET
+                   id = excluded.id,
+                   payload = excluded.payload,
+                   added_at = excluded.added_at",
+                params![track.id, track.path, payload, track.added_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_local_tracks(&self) -> Vec<crate::local_library::LocalTrack> {
+        let conn = self.lock();
+        let Ok(mut stmt) = conn.prepare("SELECT payload FROM local_tracks ORDER BY added_at DESC, id ASC") else {
+            return Vec::new();
+        };
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .ok()
+            .map(|rows| {
+                rows.flatten()
+                    .filter_map(|raw| serde_json::from_str::<crate::local_library::LocalTrack>(&raw).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn get_local_track(&self, id: &str) -> Option<crate::local_library::LocalTrack> {
+        let conn = self.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM local_tracks WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        raw.and_then(|raw| serde_json::from_str::<crate::local_library::LocalTrack>(&raw).ok())
+    }
+
+    pub fn delete_local_tracks(&self, ids: &[String]) -> rusqlite::Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let conn = self.lock();
+        let mut removed = 0;
+        let mut stmt = conn.prepare("DELETE FROM local_tracks WHERE id = ?1")?;
+        for id in ids {
+            removed += stmt.execute(params![id])?;
+        }
+        Ok(removed)
     }
 }
 

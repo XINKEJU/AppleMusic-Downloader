@@ -15,6 +15,19 @@ export function apiUrl(path: string): string {
   return `${API_BASE}${path.startsWith("/") ? "" : "/"}${path}`;
 }
 
+/**
+ * URL for `<audio>` / `<img>` / other browser-initiated media requests.
+ * Those elements cannot set custom headers, so the per-launch desktop token
+ * is passed via the `?token=` fallback accepted by the local API server.
+ */
+export function mediaUrl(path: string): string {
+  const url = apiUrl(path);
+  if (!path.startsWith("/api/") || typeof window === "undefined") return url;
+  const token = window.__AMDL_TOKEN__;
+  if (!token) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+}
+
 // ── 类型定义 ───────────────────────────────────────────────────
 
 export interface FormState {
@@ -691,4 +704,85 @@ export async function preparePlayback(
     throw new Error(await readErrorDetail(res, `prepare_${res.status}`));
   }
   return (await res.json()) as PreparePlaybackResponse;
+}
+
+// ── 本地歌曲曲库（已下载 + 手动导入的音频文件） ─────────────────
+
+export interface LocalTrack extends LibrarySong {
+  /** Absolute path to the audio file on disk. */
+  path: string;
+  audio_url: string;
+  size_bytes: number;
+  format: string;
+  added_at: number;
+}
+
+export interface LocalLibraryResponse {
+  tracks: LocalTrack[];
+  total: number;
+  roots: string[];
+}
+
+export interface LocalImportResponse {
+  added: number;
+  updated: number;
+  skipped: number;
+  total: number;
+  errors: string[];
+  tracks: LocalTrack[];
+}
+
+export interface LocalExportResponse {
+  directory: string;
+  count: number;
+  files: string[];
+  errors: string[];
+}
+
+/** List downloaded/imported audio files, syncing new files from disk. */
+export async function fetchLocalTracks(refresh = false): Promise<LocalLibraryResponse> {
+  const res = await fetch(apiUrl(`/api/local/tracks${refresh ? "?refresh=true" : ""}`));
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `local_${res.status}`));
+  }
+  return (await res.json()) as LocalLibraryResponse;
+}
+
+/** Register selected audio files or folders into the local library. */
+export async function importLocalPaths(paths: string[]): Promise<LocalImportResponse> {
+  const res = await fetch(apiUrl("/api/local/import"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paths }),
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `local_import_${res.status}`));
+  }
+  return (await res.json()) as LocalImportResponse;
+}
+
+/** Copy selected audio files (or all) into a user-chosen folder. */
+export async function exportLocalSongs(
+  ids: string[] | undefined,
+  directory: string,
+): Promise<LocalExportResponse> {
+  const res = await fetch(apiUrl("/api/local/export"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids, directory }),
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `local_export_${res.status}`));
+  }
+  return (await res.json()) as LocalExportResponse;
+}
+
+/** Unregister a track from the library without deleting the file on disk. */
+export async function removeLocalTrack(id: string): Promise<void> {
+  const res = await fetch(apiUrl(`/api/local/tracks/${encodeURIComponent(id)}`), {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `local_remove_${res.status}`));
+  }
 }

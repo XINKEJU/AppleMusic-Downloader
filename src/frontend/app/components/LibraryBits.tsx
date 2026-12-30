@@ -1,12 +1,17 @@
 "use client";
 
-import { useState } from "react";
-import type { LibrarySong } from "../service";
+import { useEffect, useState } from "react";
+import { mediaUrl, type LibrarySong } from "../service";
 import { artGradient } from "../libraryUtils";
 
 export function SongArtwork({ song, size = 44 }: { song: LibrarySong; size?: number }) {
   const [failed, setFailed] = useState(false);
-  const showImg = !!song.artwork_url && !failed;
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    setFailed(false);
+    setSrc(song.artwork_url ? mediaUrl(song.artwork_url) : null);
+  }, [song.artwork_url]);
+  const showImg = !!src && !failed;
   return (
     <div
       className="art-thumb"
@@ -15,7 +20,7 @@ export function SongArtwork({ song, size = 44 }: { song: LibrarySong; size?: num
       {showImg ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
-          src={song.artwork_url as string}
+          src={src}
           alt=""
           loading="lazy"
           className="h-full w-full object-cover"

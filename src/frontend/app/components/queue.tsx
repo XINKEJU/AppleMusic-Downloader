@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { useTasks, useCancelTask, useTaskLogs, useItemProgress, type ItemProgress } from "../service";
+import { apiUrl, useTasks, useCancelTask, useTaskLogs, useItemProgress, type ItemProgress } from "../service";
 import { useI18n } from "../i18n";
-import type { TaskInfo } from "../service";
-import { useFolderActions } from "../desktop";
+import type { TaskInfo, TaskListResponse } from "../service";
+import { notifyLocalLibraryChanged, useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
 
 function statusIcon(status: string) {
@@ -63,11 +63,35 @@ function statusBadgeClass(status: string): string {
 export default function Queue() {
   const { t } = useI18n();
   const { openFolder } = useFolderActions();
-  const { tasks, refresh } = useTasks();
-  const cancelTask = useCancelTask(refresh);
+  const { tasks, refresh: baseRefresh } = useTasks();
+  const cancelTask = useCancelTask(baseRefresh);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const prevStatusRef = useRef<Map<string, string>>(new Map());
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl("/api/tasks"));
+      if (!res.ok) return;
+      const data = (await res.json()) as TaskListResponse;
+      const prev = prevStatusRef.current;
+      const next = new Map<string, string>();
+      let newlyCompleted = false;
+      for (const task of data.tasks) {
+        next.set(task.id, task.status);
+        const before = prev.get(task.id);
+        if (before && before !== "completed" && task.status === "completed") {
+          newlyCompleted = true;
+        }
+      }
+      prevStatusRef.current = next;
+      baseRefresh();
+      if (newlyCompleted) notifyLocalLibraryChanged();
+    } catch {
+      /* backend not ready */
+    }
+  }, [baseRefresh]);
 
   useEffect(() => {
     refresh();

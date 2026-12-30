@@ -5,7 +5,13 @@
 
 import type { LyricsResponse } from "./service";
 
-export type PlayerTrack = import("./service").LibrarySong;
+export type PlayerTrack = import("./service").LibrarySong & {
+  /** Set for downloaded/imported files served directly from disk. */
+  audio_url?: string;
+  path?: string;
+  format?: string;
+  size_bytes?: number;
+};
 
 export const STORAGE_KEY = "amdl_player_v1";
 export const MAX_PREVIEW_SECONDS = 30;
@@ -50,10 +56,15 @@ export function catalogIdFor(track: PlayerTrack | null | undefined): string | nu
   return /^\d{1,32}$/.test(id) ? id : null;
 }
 
-/** Whether a track can be played: either a catalog id or a preview URL. */
+/** True when the track is a local audio file that needs no online preparation. */
+export function isLocalTrack(value: PlayerTrack | null | undefined): boolean {
+  return typeof value?.audio_url === "string" && value.audio_url.startsWith("/api/local/audio/");
+}
+
+/** Whether a track can be played: a local file, a catalog id, or a preview URL. */
 export function canPlayTrack(value: PlayerTrack | null | undefined): value is PlayerTrack {
   if (!value || typeof value.id !== "string") return false;
-  return !!catalogIdFor(value) || !!value.preview_url;
+  return isLocalTrack(value) || !!catalogIdFor(value) || !!value.preview_url;
 }
 
 export function readPersisted(): PersistedPlayer {
