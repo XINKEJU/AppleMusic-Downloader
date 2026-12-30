@@ -68,42 +68,53 @@ impl NativeSupervisor {
     ///
     /// Resolution order: explicit `AMDL_NATIVE_RUNTIME_DIR` (directory or
     /// executable), the running `.app/Contents/Resources/native-lite`, and
-    /// the source checkout resource directory.
+    /// the source checkout resource directory. Both the flattened layout
+    /// shipped by `bundle.resources` (`native-lite/native-lite-server`) and
+    /// the upstream archive layout (`native-lite/native-runtime/native-lite-server`)
+    /// are accepted.
     pub fn bundled_server() -> Option<PathBuf> {
+        fn server_in(dir: &Path) -> Option<PathBuf> {
+            for rel in [
+                PathBuf::from("native-lite-server"),
+                PathBuf::from("native-runtime").join("native-lite-server"),
+            ] {
+                let candidate = dir.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            None
+        }
+
         if let Ok(explicit) = std::env::var("AMDL_NATIVE_RUNTIME_DIR") {
             let p = PathBuf::from(explicit.trim());
-            let candidate = if p.file_name().and_then(|s| s.to_str()) == Some("native-lite-server") {
-                p
-            } else {
-                p.join("native-lite-server")
-            };
-            if candidate.is_file() {
+            if p.file_name().and_then(|s| s.to_str()) == Some("native-lite-server") {
+                if p.is_file() {
+                    return Some(p);
+                }
+            } else if let Some(candidate) = server_in(&p) {
                 return Some(candidate);
             }
         }
         let exe = std::env::current_exe().ok()?;
         for ancestor in exe.ancestors().take(5) {
-            let candidate = ancestor
+            let base = ancestor
                 .join("Contents")
                 .join("Resources")
-                .join("native-lite")
-                .join("native-runtime")
-                .join("native-lite-server");
-            if candidate.is_file() {
+                .join("native-lite");
+            if let Some(candidate) = server_in(&base) {
                 return Some(candidate);
             }
         }
         if let Ok(cwd) = std::env::current_dir() {
             for ancestor in cwd.ancestors().take(5) {
-                let candidate = ancestor
+                let base = ancestor
                     .join("rust")
                     .join("crates")
                     .join("amdl-app")
                     .join("resources")
-                    .join("native-lite")
-                    .join("native-runtime")
-                    .join("native-lite-server");
-                if candidate.is_file() {
+                    .join("native-lite");
+                if let Some(candidate) = server_in(&base) {
                     return Some(candidate);
                 }
             }
@@ -446,6 +457,14 @@ impl NativeSupervisor {
                 .unwrap_or("2FA 验证失败");
             Err(reason.to_string())
         }
+    }
+
+    /// Stop the bundled helper when switching to a remote backend, while
+    /// keeping the cached Apple ID session so switching back to bundled mode
+    /// can resume without signing in again.
+    pub async fn pause(&self) {
+        self.stop_service().await;
+        self.stop_auth().await;
     }
 
     /// Forget the Apple ID session and stop the bundled helper.

@@ -117,9 +117,130 @@ async fn effective_status(state: &AppState, autostart: bool) -> NativeStatus {
     status
 }
 
+/// Whether a URL points at an external (non-loopback) native service.
+fn is_remote_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let host = trimmed
+        .split("://")
+        .nth(1)
+        .unwrap_or(trimmed)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    !matches!(host, "" | "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+/// Pure settings update for the one-click bundled ⇄ remote switch.
+fn apply_mode(
+    mut doc: Value,
+    mode: &str,
+    remote_url: Option<&str>,
+    running_url: Option<&str>,
+) -> Result<Value, &'static str> {
+    let Some(obj) = doc.as_object_mut() else {
+        return Err("settings document must be an object");
+    };
+    match mode {
+        "bundled" => {
+            // Remember an external native URL so switching back to remote
+            // restores it instead of losing the user's configuration.
+            if let Some(url) = remote_url.map(str::trim).filter(|s| !s.is_empty()) {
+                obj.insert("native_lite_remote_url".into(), json!(url));
+            } else if let Some(existing) = obj.get("native_lite_url").and_then(|v| v.as_str()) {
+                if is_remote_url(existing) {
+                    obj.insert("native_lite_remote_url".into(), json!(existing.trim()));
+                }
+            }
+            obj.insert("native_lite_embedded".into(), json!(true));
+            obj.insert("native_lite_enabled".into(), json!(true));
+            obj.insert("wrapper_enabled".into(), json!(false));
+            obj.insert("native_lite_url".into(), json!(running_url.unwrap_or("")));
+        }
+        "remote" => {
+            let restored = remote_url
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    obj.get("native_lite_remote_url")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    obj.get("native_lite_url")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| is_remote_url(s))
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+            if !restored.is_empty() {
+                obj.insert("native_lite_remote_url".into(), json!(restored));
+            }
+            obj.insert("native_lite_embedded".into(), json!(false));
+            obj.insert("native_lite_url".into(), json!(restored));
+            obj.insert("native_lite_enabled".into(), json!(!restored.is_empty()));
+            obj.insert("wrapper_enabled".into(), json!(true));
+        }
+        _ => return Err("mode must be 'bundled' or 'remote'"),
+    }
+    Ok(doc)
+}
+
 pub async fn native_status(State(state): State<AppState>) -> Json<Value> {
     let status = effective_status(&state, true).await;
     Json(serde_json::to_value(status).unwrap_or_else(|_| json!({})))
+}
+
+/// One-click switch between the bundled macOS native engine and an external
+/// (remote native-lite / wrapper-v2) decryption service.
+pub async fn native_mode(
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    let Some(mode) = payload.get("mode").and_then(|v| v.as_str()) else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": "缺少 mode（bundled 或 remote）"})),
+        )
+            .into_response();
+    };
+    let remote_url = payload.get("remote_url").and_then(|v| v.as_str());
+    let doc = settings::load();
+    let running = state.native.running_url().await;
+    let next = match apply_mode(doc, mode, remote_url, running.as_deref()) {
+        Ok(doc) => doc,
+        Err(err) => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"detail": err})),
+            )
+                .into_response()
+        }
+    };
+    let saved = match settings::merge_and_save(&next) {
+        Ok(saved) => saved,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"detail": err.to_string()})),
+            )
+                .into_response()
+        }
+    };
+    if mode == "remote" {
+        state.native.pause().await;
+    }
+    let status = effective_status(&state, mode == "bundled").await;
+    Json(json!({"status": status, "settings": saved})).into_response()
 }
 
 pub async fn native_test(
@@ -278,5 +399,44 @@ mod tests {
         .await;
         assert!(!status.reachable);
         assert!(status.message.contains("关闭"));
+    }
+
+    #[test]
+    fn mode_switch_is_one_click_and_restores_remote_url() {
+        let bundled = apply_mode(json!({"wrapper_url": "http://10.0.0.8:8080"}), "bundled", None, Some("http://127.0.0.1:51234")).unwrap();
+        assert_eq!(bundled["native_lite_embedded"], json!(true));
+        assert_eq!(bundled["native_lite_enabled"], json!(true));
+        assert_eq!(bundled["wrapper_enabled"], json!(false));
+        assert_eq!(bundled["native_lite_url"], json!("http://127.0.0.1:51234"));
+
+        let remote = apply_mode(bundled, "remote", None, None).unwrap();
+        assert_eq!(remote["native_lite_embedded"], json!(false));
+        assert_eq!(remote["wrapper_enabled"], json!(true));
+        assert_eq!(remote["native_lite_url"], json!(""));
+        assert_eq!(remote["native_lite_enabled"], json!(false));
+
+        // Supplying an explicit remote native-lite URL persists it and uses it.
+        let remote_with_url = apply_mode(remote, "remote", Some("http://192.168.1.9:12340"), None).unwrap();
+        assert_eq!(remote_with_url["native_lite_url"], json!("http://192.168.1.9:12340"));
+        assert_eq!(remote_with_url["native_lite_enabled"], json!(true));
+        assert_eq!(remote_with_url["native_lite_remote_url"], json!("http://192.168.1.9:12340"));
+
+        let back = apply_mode(remote_with_url, "bundled", None, None).unwrap();
+        assert_eq!(back["native_lite_embedded"], json!(true));
+        assert_eq!(back["native_lite_url"], json!(""));
+        assert_eq!(back["wrapper_enabled"], json!(false));
+        assert_eq!(back["native_lite_remote_url"], json!("http://192.168.1.9:12340"));
+
+        let remote_again = apply_mode(back, "remote", None, None).unwrap();
+        assert_eq!(remote_again["native_lite_url"], json!("http://192.168.1.9:12340"));
+        assert_eq!(remote_again["native_lite_enabled"], json!(true));
+    }
+
+    #[test]
+    fn mode_switch_rejects_unknown_mode() {
+        assert!(apply_mode(json!({}), "unknown", None, None).is_err());
+        assert!(is_remote_url("http://192.168.1.9:12340"));
+        assert!(!is_remote_url("http://127.0.0.1:51234"));
+        assert!(!is_remote_url(""));
     }
 }

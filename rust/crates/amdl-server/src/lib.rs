@@ -197,6 +197,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/info", get(info))
         .route("/api/settings", get(get_settings).post(save_settings))
         .route("/api/native/status", get(native::native_status))
+        .route("/api/native/mode", post(native::native_mode))
         .route("/api/native/test", post(native::native_test))
         .route("/api/native/login", post(native::native_login))
         .route("/api/native/login/2fa", post(native::native_login_2fa))

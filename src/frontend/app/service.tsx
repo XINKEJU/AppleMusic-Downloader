@@ -60,6 +60,8 @@ export interface FormState {
   wrapper_decrypt_port?: number | string;
   native_lite_enabled?: boolean;
   native_lite_url?: string;
+  native_lite_embedded?: boolean;
+  native_lite_remote_url?: string;
 }
 
 export interface NativeStatus {

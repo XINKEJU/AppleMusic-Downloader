@@ -17,7 +17,7 @@ interface DepDownloadStatus {
 export default function Settings({ onNavigate }: { onNavigate?: (id: string) => void }) {
   const { t, locale, setLocale } = useI18n();
   const { openFolder } = useFolderActions();
-  const { settings: form, updateSetting: set } = useAppStore();
+  const { settings: form, updateSetting: set, refreshSettings } = useAppStore();
   const [deps, setDeps] = useState<DependencyCheckItem[]>([]);
   const [checking, setChecking] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DepDownloadStatus>>({});
@@ -25,6 +25,8 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const [wrapperTesting, setWrapperTesting] = useState(false);
   const [nativeStatus, setNativeStatus] = useState<NativeStatus | null>(null);
   const [nativeTesting, setNativeTesting] = useState(false);
+  const [modeBusy, setModeBusy] = useState(false);
+  const [modeMsg, setModeMsg] = useState("");
   const [nativeAppleId, setNativeAppleId] = useState("");
   const [nativePassword, setNativePassword] = useState("");
   const [native2fa, setNative2fa] = useState("");
@@ -159,6 +161,39 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
       setWrapperTesting(false);
     }
   }, [form.wrapper_enabled, form.wrapper_url, form.wrapper_decrypt_host, form.wrapper_decrypt_port]);
+
+  const bundledMode = nativeStatus?.bundled ?? (form.native_lite_embedded !== false);
+  const remoteNativeUrl = (form.native_lite_url || "").trim();
+  const isLoopbackNative = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(remoteNativeUrl);
+  const remoteUrlConfigured =
+    Boolean((form.wrapper_url || "").trim()) || Boolean(remoteNativeUrl && !isLoopbackNative);
+
+  const switchAtmosMode = useCallback(async (target: "bundled" | "remote") => {
+    setModeBusy(true);
+    setModeMsg("");
+    try {
+      const res = await fetch(apiUrl("/api/native/mode"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: target,
+          remote_url: remoteNativeUrl && !isLoopbackNative ? remoteNativeUrl : undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || (locale === "zh" ? "切换失败" : "Switch failed"));
+      await refreshSettings();
+      if (data.status) setNativeStatus(data.status as NativeStatus);
+      await refreshWrapperStatus();
+      setModeMsg(target === "bundled"
+        ? (locale === "zh" ? "✓ 已切换到内置原生引擎" : "✓ Switched to the bundled native engine")
+        : (locale === "zh" ? "✓ 已切换到远程服务" : "✓ Switched to the remote service"));
+    } catch (err) {
+      setModeMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setModeBusy(false);
+    }
+  }, [remoteNativeUrl, isLoopbackNative, locale, refreshSettings, refreshWrapperStatus]);
 
   const wrapperReady =
     wrapperStatus?.reachable &&
@@ -400,6 +435,47 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
 
         {/* ══════ Dolby Atmos / macOS native-lite ══════ */}
         <Section title={locale === "zh" ? "Dolby Atmos 原版 · macOS 原生" : "Dolby Atmos Lossless · macOS Native"}>
+          <div className="settings-row" style={{ alignItems: "flex-start" }}>
+            <span className="settings-label">{locale === "zh" ? "一键切换" : "One-click switch"}</span>
+            <div className="settings-control flex flex-col gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={bundledMode ? "badge-success" : "badge-accent"}
+                  style={{ padding: "4px 10px", fontSize: 12 }}
+                >
+                  {bundledMode
+                    ? (locale === "zh" ? "● 当前：内置原生" : "● Current: Bundled native")
+                    : (locale === "zh" ? "● 当前：远程服务" : "● Current: Remote service")}
+                </span>
+                <button
+                  type="button"
+                  className="btn-sm is-primary shrink-0"
+                  disabled={modeBusy}
+                  onClick={() => void switchAtmosMode(bundledMode ? "remote" : "bundled")}
+                >
+                  {modeBusy
+                    ? "…"
+                    : bundledMode
+                      ? (locale === "zh" ? "⇄ 切换到远程服务" : "⇄ Switch to remote")
+                      : (locale === "zh" ? "⇄ 切换到内置原生" : "⇄ Switch to bundled")}
+                </button>
+              </div>
+              <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {bundledMode
+                  ? (locale === "zh"
+                      ? "内置：使用应用自带的 macOS 原生引擎，登录 Apple ID 后即可下载 Atmos 原版；切换会停用远程 Wrapper。"
+                      : "Bundled: uses the macOS native engine shipped with the app; sign in with Apple ID for Atmos. Remote Wrapper is disabled.")
+                  : (locale === "zh"
+                      ? `远程：使用外部 native-lite 或 Docker / Linux 上的 Wrapper v2；${remoteUrlConfigured ? "已保留远程地址" : "请在下方填写「原生服务地址」或「Wrapper 地址」"}。`
+                      : `Remote: external native-lite or Wrapper v2 on Docker / Linux; ${remoteUrlConfigured ? "remote URL retained" : "enter a remote native or wrapper URL below"}.`)}
+              </div>
+              {modeMsg && (
+                <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>
+                  {modeMsg}
+                </div>
+              )}
+            </div>
+          </div>
           <ToggleRow
             label={locale === "zh" ? "启用 macOS 原生解密" : "Enable macOS native decryption"}
             checked={form.native_lite_enabled ?? true}
@@ -430,7 +506,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                     color: nativeReady
                       ? "var(--success)"
                       : nativeStatus?.reachable
-                        ? "var(--warning, var(--text-dim))"
+                        ? "var(--warn)"
                         : "var(--text-muted)",
                   }}
                 >
@@ -455,8 +531,8 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                       ? "原生解密引擎已内置在应用中，无需 Docker、Linux 虚拟机或外部脚本；登录一次即可下载 Atmos 原版（本机硬件 AES 解密）。"
                       : "The native decryption engine is bundled in this app — no Docker, Linux VM or external script. Sign in once to download lossless Atmos (decrypted locally with hardware AES).")
                   : (locale === "zh"
-                      ? "当前使用外部原生服务地址；如需改用内置引擎，请清空地址并确保 native_lite_embedded 未关闭。"
-                      : "Using an external native service URL. Clear the URL (and keep native_lite_embedded enabled) to use the bundled engine.")}
+                      ? "当前为远程模式，可填写外部 native-lite 地址或下方 Wrapper v2 地址；点上方「切换到内置原生」即可切回应用自带引擎。"
+                      : "Remote mode: enter an external native-lite URL or a Wrapper v2 URL below; use the switch above to return to the bundled engine.")}
               </div>
             </div>
           </div>
@@ -593,7 +669,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                     color: wrapperReady
                       ? "var(--success)"
                       : wrapperStatus?.reachable
-                        ? "var(--warning, var(--text-dim))"
+                        ? "var(--warn)"
                         : "var(--text-muted)",
                   }}
                 >

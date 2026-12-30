@@ -369,3 +369,11 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
 - **前端**：设置页新增内置 Apple ID 登录 / 2FA / 退出表单、只读内置地址与状态灯；安装指南改为「已内置，只需设置页登录」。外部远程/自定义 `native_lite_url` 与 `native_lite_embedded: false` 仍可切回外部模式；`AMDL_NATIVE_EXTERNAL=1` 可强制禁用内置。
 - **验证**：`cargo test --workspace` 全通过、`amdl-app`/`amdl-server` clippy 零告警、`npm test` 11/11、`tsc --noEmit`、`npm run build` 通过；mock `native-lite-server` 端到端验证「未登录 → 密码错误 400 → 2FA 登录 → 自动拉起随机端口 → 状态就绪 → 设置防覆盖 → 退出并杀掉 helper」；`tauri build --bundles app` 产 79.23 MiB，`.app/Contents/Resources/native-lite` 内 `SHA256SUMS` 校验通过；覆盖安装后无 token 401 / 伪造 Host 403 正常。
 - **用户操作**：打开软件 →「设置 → Dolby Atmos 原版 · macOS 原生」→ 输入 Apple ID 与密码（及 2FA）→ 看到「✓ 已就绪」即可下载 Atmos 原版。
+
+## 23. 设置页一键切换「内置原生 ⇄ 远程服务」（同日第十五轮）
+
+- **需求**：用户希望在设置页一个按钮直接切换 Atmos 解密引擎的内置原生与远程模式，无需手工改多个开关/地址。
+- **服务端**：`amdl-server/src/native.rs` 新增 `POST /api/native/mode`（`{"mode": "bundled" | "remote", "remote_url"?: "..."}`），纯函数 `apply_mode` 原子调整 `native_lite_embedded` / `native_lite_enabled` / `native_lite_url` / `wrapper_enabled`，并把外部 native-lite 地址暂存到 `native_lite_remote_url`，切回远程时自动恢复；切到远程时调用 `NativeSupervisor::pause()` 停掉内置 helper 但保留已缓存 Apple ID 会话，切回内置可免登录续用；`/api/native/status` 与 `/api/native/test` 一并返回切换后状态。
+- **路径修复**：`NativeSupervisor::bundled_server()` 此前只找 `native-lite/native-runtime/native-lite-server`，而 `bundle.resources` 实际布局为 `native-lite/native-lite-server`，导致打包后的 `.app` 识别不到内置引擎；现同时兼容两种布局。
+- **前端**：`settings.tsx` 在「Dolby Atmos 原版 · macOS 原生」顶部增加当前模式徽章与一键按钮「⇄ 切换到远程服务 / ⇄ 切换到内置原生」，切换后重新拉取设置与两端探测状态，远程未配置地址时给出填写提示；顺手修正误用的 `--warning` 变量为 `--warn`。
+- **验证**：`cargo test --workspace` 全通过（新增模式切换往返与 loopback 判定单测），`amdl-server` clippy 零告警；`npm test` 11/11、`tsc --noEmit`、`npm run build` 通过；隔离数据目录实测「初始内置 → 一键远程 → 一键内置」设置与状态联动正确，无 token 401 正常。
