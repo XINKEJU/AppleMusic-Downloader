@@ -12,8 +12,6 @@ use tauri::menu::{Menu, MenuBuilder, MenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Manager, Wry};
 
 pub const MENU_ACTION_OPEN_DOWNLOADS: &str = "open_downloads";
-pub const MENU_ACTION_NEW_DOWNLOAD: &str = "new_download";
-pub const MENU_ACTION_IMPORT_URLS: &str = "import_urls";
 pub const MENU_ACTION_IMPORT_SONGS: &str = "import_songs";
 pub const MENU_ACTION_EXPORT_SONGS: &str = "export_songs";
 pub const MENU_ACTION_LOCAL_MUSIC: &str = "local_music";
@@ -30,8 +28,6 @@ pub const MENU_ACTION_INSTALL_GUIDE: &str = "install_guide";
 /// Every action the frontend bridge handles (used by contract tests).
 pub const MENU_ACTIONS: &[&str] = &[
     MENU_ACTION_OPEN_DOWNLOADS,
-    MENU_ACTION_NEW_DOWNLOAD,
-    MENU_ACTION_IMPORT_URLS,
     MENU_ACTION_IMPORT_SONGS,
     MENU_ACTION_EXPORT_SONGS,
     MENU_ACTION_LOCAL_MUSIC,
@@ -48,15 +44,11 @@ pub const MENU_ACTIONS: &[&str] = &[
 
 /// Distinct IDs when an action is present in two different submenus.
 const MENU_ID_SETTINGS_APP: &str = "settings_app";
-const MENU_ID_DOWNLOAD_VIEW: &str = "download_view";
 const MENU_ID_SETTINGS_VIEW: &str = "settings_view";
 
 const ACTION_BY_ID: &[(&str, &str)] = &[
     (MENU_ID_SETTINGS_APP, MENU_ACTION_SETTINGS),
     (MENU_ID_SETTINGS_VIEW, MENU_ACTION_SETTINGS),
-    (MENU_ACTION_NEW_DOWNLOAD, MENU_ACTION_NEW_DOWNLOAD),
-    (MENU_ID_DOWNLOAD_VIEW, MENU_ACTION_NEW_DOWNLOAD),
-    (MENU_ACTION_IMPORT_URLS, MENU_ACTION_IMPORT_URLS),
     (MENU_ACTION_IMPORT_SONGS, MENU_ACTION_IMPORT_SONGS),
     (MENU_ACTION_EXPORT_SONGS, MENU_ACTION_EXPORT_SONGS),
     (MENU_ACTION_OPEN_DOWNLOADS, MENU_ACTION_OPEN_DOWNLOADS),
@@ -93,8 +85,6 @@ pub fn menu_action(id: &str) -> Option<&'static str> {
 struct MenuLabels {
     settings_item: &'static str,
     file: &'static str,
-    new_download: &'static str,
-    import_urls: &'static str,
     import_songs: &'static str,
     export_songs: &'static str,
     local_music: &'static str,
@@ -120,8 +110,6 @@ fn menu_labels(locale: &str) -> MenuLabels {
         MenuLabels {
             settings_item: "设置…",
             file: "文件",
-            new_download: "新建下载",
-            import_urls: "导入下载链接…",
             import_songs: "导入歌曲…",
             export_songs: "导出歌曲…",
             local_music: "本地音乐",
@@ -145,8 +133,6 @@ fn menu_labels(locale: &str) -> MenuLabels {
         MenuLabels {
             settings_item: "Settings…",
             file: "File",
-            new_download: "New Download",
-            import_urls: "Import Download Links…",
             import_songs: "Import Songs…",
             export_songs: "Export Songs…",
             local_music: "Local Music",
@@ -271,20 +257,6 @@ pub(crate) fn build_app_menu(
         .quit()
         .build()?;
 
-    let new_download = MenuItem::with_id(
-        app,
-        MENU_ACTION_NEW_DOWNLOAD,
-        l.new_download,
-        true,
-        Some("CmdOrCtrl+N"),
-    )?;
-    let import_urls = MenuItem::with_id(
-        app,
-        MENU_ACTION_IMPORT_URLS,
-        l.import_urls,
-        true,
-        Some("CmdOrCtrl+I"),
-    )?;
     let import_songs = MenuItem::with_id(
         app,
         MENU_ACTION_IMPORT_SONGS,
@@ -307,9 +279,6 @@ pub(crate) fn build_app_menu(
         Some("CmdOrCtrl+Shift+O"),
     )?;
     let file_menu = SubmenuBuilder::new(app, l.file)
-        .item(&new_download)
-        .item(&import_urls)
-        .separator()
         .item(&import_songs)
         .item(&export_songs)
         .separator()
@@ -342,20 +311,13 @@ pub(crate) fn build_app_menu(
         true,
         Some("CmdOrCtrl+2"),
     )?;
-    let download_item = MenuItem::with_id(
-        app,
-        MENU_ID_DOWNLOAD_VIEW,
-        l.new_download,
-        true,
-        Some("CmdOrCtrl+3"),
-    )?;
-    let queue_item = MenuItem::with_id(app, MENU_ACTION_QUEUE, l.queue, true, Some("CmdOrCtrl+4"))?;
+    let queue_item = MenuItem::with_id(app, MENU_ACTION_QUEUE, l.queue, true, Some("CmdOrCtrl+3"))?;
     let settings_view_item = MenuItem::with_id(
         app,
         MENU_ID_SETTINGS_VIEW,
         l.settings,
         true,
-        Some("CmdOrCtrl+5"),
+        Some("CmdOrCtrl+4"),
     )?;
     let toggle_theme_item = MenuItem::with_id(
         app,
@@ -367,7 +329,6 @@ pub(crate) fn build_app_menu(
     let view_menu = SubmenuBuilder::new(app, l.view)
         .item(&local_music_item)
         .item(&library_item)
-        .item(&download_item)
         .item(&queue_item)
         .item(&settings_view_item)
         .separator()
@@ -491,14 +452,14 @@ mod tests {
             menu_action(MENU_ACTION_OPEN_DOWNLOADS),
             Some(MENU_ACTION_OPEN_DOWNLOADS)
         );
-        assert_eq!(menu_action(MENU_ID_DOWNLOAD_VIEW), Some(MENU_ACTION_NEW_DOWNLOAD));
+        assert_eq!(menu_action(MENU_ACTION_IMPORT_SONGS), Some(MENU_ACTION_IMPORT_SONGS));
         assert_eq!(menu_action(MENU_ID_SETTINGS_VIEW), Some(MENU_ACTION_SETTINGS));
         assert_eq!(menu_action("not_a_menu_action"), None);
     }
 
     #[test]
     fn every_registered_menu_id_maps_to_a_declared_action() {
-        assert_eq!(ACTION_BY_ID.len(), 17);
+        assert_eq!(ACTION_BY_ID.len(), 14);
         for (id, action) in ACTION_BY_ID {
             assert_eq!(menu_action(id), Some(*action), "id {id}");
             assert!(MENU_ACTIONS.contains(action), "missing frontend action {action}");

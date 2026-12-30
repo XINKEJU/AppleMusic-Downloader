@@ -5,14 +5,12 @@ import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import { usePlayer } from "../player";
 import { useToast } from "./Toast";
-import { useAppStore } from "../appStore";
 import {
   MENU_ACTION,
   MENU_EVENT,
   navigateTo,
   notifyLocalLibraryChanged,
   pickAudioFiles,
-  pickImportFile,
   pickOutputDir,
   setMenuLocale,
   setMenuState,
@@ -26,7 +24,7 @@ import { exportLocalSongs, importLocalPaths } from "../service";
  * Invisible bridge connecting the native macOS menu bar to the React app.
  * Menu clicks arrive as `amdl-menu` CustomEvents (dispatched by the Tauri
  * shell) and are routed through `MENU_ACTION` to navigation, player, theme,
- * folder opening, link importing and local song import/export.
+ * folder opening and local song import/export.
  */
 export default function DesktopBridge({ active }: { active: DesktopPage }) {
   const { t, locale } = useI18n();
@@ -34,7 +32,6 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
   const player = usePlayer();
   const toast = useToast();
   const { openFolder } = useFolderActions();
-  const { importFromText } = useAppStore();
 
   const activeRef = useRef<DesktopPage>(active);
   activeRef.current = active;
@@ -45,9 +42,6 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
     switch (action) {
       case MENU_ACTION.OPEN_DOWNLOADS:
         void openFolder();
-        break;
-      case MENU_ACTION.NEW_DOWNLOAD:
-        navigateTo("download");
         break;
       case MENU_ACTION.LOCAL_MUSIC:
         navigateTo("local");
@@ -79,9 +73,6 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
       case MENU_ACTION.TOGGLE_THEME:
         toggleTheme();
         break;
-      case MENU_ACTION.IMPORT_URLS:
-        void handleImportFromMenu();
-        break;
       case MENU_ACTION.IMPORT_SONGS:
         void handleImportSongs();
         break;
@@ -95,20 +86,6 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
         break;
     }
   };
-
-  async function handleImportFromMenu() {
-    try {
-      const file = await pickImportFile();
-      if (!file) return;
-      const result = importFromText(file.content);
-      if (result && result.added > 0 && activeRef.current !== "download") {
-        navigateTo("download");
-      }
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      toast.error(t("download.import_failed", { detail }));
-    }
-  }
 
   async function handleImportSongs() {
     try {

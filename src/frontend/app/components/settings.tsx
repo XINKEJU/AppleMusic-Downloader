@@ -428,6 +428,15 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               </div>
             )}
           </Row>
+          <Row label={t("settings.audio_format")}>
+            <select className="input" value={form.audio_format} onChange={(e) => set("audio_format", e.target.value)}>
+              <option value="">{locale === "zh" ? "不转换（保持原格式）" : "Keep original"}</option>
+              <option value="mp3">MP3</option>
+              <option value="wav">WAV</option>
+              <option value="m4a">M4A</option>
+              <option value="ogg">OGG</option>
+            </select>
+          </Row>
           <Row label={t("settings.codec_mv")}>
             <select className="input" value={form.codec_music_video} onChange={(e) => set("codec_music_video", e.target.value)}>
               <option value="h264">H.264 / AVC</option>

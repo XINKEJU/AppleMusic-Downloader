@@ -4,7 +4,6 @@ import { useCallback } from "react";
 import { isTauri, tauriInvoke } from "./service";
 import { useI18n } from "./i18n";
 import { useToast } from "./components/Toast";
-import { linksToM3u8, linksToText } from "./links";
 
 // ── 事件与存储键 ──────────────────────────────────────────────
 
@@ -12,16 +11,11 @@ export const NAVIGATE_EVENT = "amdl-navigate";
 export const MENU_EVENT = "amdl-menu";
 /** Emitted when a download finishes or the local song library changes. */
 export const LOCAL_LIBRARY_CHANGED_EVENT = "amdl-local-library-changed";
-/** Crash-recovery cache for unsent link lines; not a cross-page message bus. */
-export const PENDING_URLS_KEY = "amdl_pending_urls";
-
-export type DesktopPage = "local" | "download" | "library" | "queue" | "settings" | "how-to-install";
+export type DesktopPage = "local" | "library" | "queue" | "settings" | "how-to-install";
 
 /** Mirrors `MENU_ACTION_*` in `rust/crates/amdl-app/src/menu.rs`. */
 export const MENU_ACTION = {
   OPEN_DOWNLOADS: "open_downloads",
-  NEW_DOWNLOAD: "new_download",
-  IMPORT_URLS: "import_urls",
   IMPORT_SONGS: "import_songs",
   EXPORT_SONGS: "export_songs",
   LOCAL_MUSIC: "local_music",
@@ -51,11 +45,6 @@ export function notifyLocalLibraryChanged(): void {
 
 // ── Tauri 命令封装 ────────────────────────────────────────────
 
-export interface ImportedTextFile {
-  path: string;
-  content: string;
-}
-
 /** Open the downloads folder (or an explicit folder) in Finder / Explorer. */
 export async function openOutputFolder(path?: string | null): Promise<string> {
   const raw = typeof path === "string" && path.trim() ? path.trim() : null;
@@ -65,12 +54,6 @@ export async function openOutputFolder(path?: string | null): Promise<string> {
 /** Reveal a file in Finder / Explorer (opens its folder when missing). */
 export async function revealPath(path: string): Promise<string> {
   return tauriInvoke<string>("reveal_path", { path });
-}
-
-/** Native picker for TXT / CSV / M3U8 playlists; null when cancelled or not in Tauri. */
-export async function pickImportFile(): Promise<ImportedTextFile | null> {
-  if (!isTauri()) return null;
-  return (await tauriInvoke<ImportedTextFile | null>("pick_import_file")) ?? null;
 }
 
 /** Native folder picker (used for folder import and song export). */
@@ -105,20 +88,6 @@ export async function pickSavePath(
   }
 }
 
-/** Native save dialog + UTF-8 write as one command (no arbitrary-path write primitive). */
-export async function saveTextFile(
-  defaultName: string,
-  extensions: string[],
-  content: string,
-): Promise<string | null> {
-  if (!isTauri()) return null;
-  return (await tauriInvoke<string | null>("save_text_file", {
-    defaultName,
-    extensions,
-    content,
-  })) ?? null;
-}
-
 /** Refresh the native macOS menu labels for the active UI language ("zh" / "en"). */
 export async function setMenuLocale(locale: string): Promise<void> {
   if (!isTauri()) return;
@@ -139,34 +108,6 @@ export async function setMenuState(hasTrack: boolean, hasLyrics: boolean): Promi
   } catch {
     /* menu refresh is best-effort */
   }
-}
-
-function browserDownload(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-/** Save the link list as `.m3u8` or `.txt` (native dialog in desktop app). */
-export async function saveLinkFile(
-  kind: "m3u8" | "txt",
-  urls: string[],
-): Promise<{ path: string; browser: boolean } | null> {
-  const date = new Date().toISOString().slice(0, 10);
-  const filename = `apple-music-links-${date}.${kind}`;
-  const content = kind === "m3u8" ? linksToM3u8(urls) : linksToText(urls);
-  if (isTauri()) {
-    const path = await saveTextFile(filename, [kind], content);
-    return path ? { path, browser: false } : null;
-  }
-  browserDownload(filename, content, kind === "m3u8" ? "audio/x-mpegurl" : "text/plain");
-  return { path: filename, browser: true };
 }
 
 function errorText(err: unknown): string {

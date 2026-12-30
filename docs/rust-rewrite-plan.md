@@ -390,3 +390,14 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
 - **触发点**：`/api/native/login` 与 `/api/native/login/2fa` 成功后自动同步并把 `cookie_sync` 附在响应里（同步失败不阻断 Atmos 登录）；服务启动时若 `should_sync_on_startup()` 为真（此前由原生同步、或本地没有可用网页 cookie）后台恢复；新增 `POST /api/native/sync-session` 手动重新同步；`/api/native/logout` 联动清理原生同步的网页 cookie；`save_settings` 在用户改 `cookies_path` 为自定义文件时清除 `cookies_source` 标记。
 - **前端**：`FormState` 增加 `cookies_source`；登录提示区分同步成功/失败；原生登录区块与 `cookies_path` 行显示「已同步到主程序」徽章，并提供「↻ 重新同步登录态」按钮。
 - **验证**：`cargo test --workspace` 全通过（新增 token 读取/校验与 Netscape 往返单测），`amdl-server` clippy 零告警；`npm test` 11/11、`tsc --noEmit`、前端构建通过；隔离实例 mock `/token` 冒烟验证假 token 被 Apple 403 拒绝时返回明确错误且用户导入的 `cookies_path` 未被覆盖，无 token 401。真实 token 需本人 Apple ID 登录实测。
+
+## 25. 删除「新建下载」页与链接导入导出，格式设置并入设置页（同日第十七轮）
+
+- **需求**：用户对「新建下载」页（粘贴 Apple Music 链接 + 导入/导出链接）无需求，要求整页删除，把格式设置挪进设置页；此前已纠偏导入导出应指真实音频文件，链接导入导出无用。
+- **前端**：
+  - 删除 `components/download.tsx`、`components/TagInput.tsx`、`links.ts`、`links.test.ts`，并从 `package.json` 测试脚本移除 `links.test.ts`。
+  - `page.tsx` / `sidebar.tsx` 移除 `"download"` 页面与导航（侧边栏「下载」分组下仅保留「下载队列」）；旧 `localStorage.amdl_page_v1 === "download"` 自动回落默认本地音乐页。
+  - `settings.tsx`「格式」分区补上 `audio_format`（不转换/MP3/WAV/M4A/OGG）；歌词格式 `synced_lyrics_format`、`cookies_path`、`output_path` 原已在设置页。
+  - `appStore.tsx` 精简为纯设置存储（移除 `pendingUrls`/`importFromText` 与 sessionStorage 缓存）；`desktop.ts` / `DesktopBridge.tsx` 移除 `NEW_DOWNLOAD`、`IMPORT_URLS`、`PENDING_URLS_KEY`、`saveLinkFile`、`pickImportFile`、`saveTextFile`；`localMusic.tsx` 空态按钮改为跳转资料库。
+- **Rust / 原生菜单**：`menu.rs` 删除「新建下载」「导入下载链接…」菜单项与 `MENU_ACTION_NEW_DOWNLOAD`/`MENU_ACTION_IMPORT_URLS`（视图快捷键顺延为 ⌘3 下载队列、⌘4 设置）；`dialogs.rs`、`build.rs`、`lib.rs`、`capabilities/default.json` 清理不再使用的 `pick_import_file` 与 `save_text_file` 命令及权限，保留真实音频导入导出与打开下载文件夹。
+- **验证**：`cargo test --workspace` 38 项全通过，`amdl-app`/`amdl-server` clippy 零告警；`npm test` 7/7、`tsc --noEmit`、前端生产构建通过；Rust 与前端菜单动作契约测试保持同步。

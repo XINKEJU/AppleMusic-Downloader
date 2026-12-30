@@ -39,16 +39,6 @@ function LibraryIcon() {
   );
 }
 
-function DownloadIcon() {
-  return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 8v8" />
-      <polyline points="8.5 12.5 12 16 15.5 12.5" />
-    </svg>
-  );
-}
-
 function QueueIcon() {
   return (
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
@@ -190,7 +180,6 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
           </div>
           <div className="sidebar-section">
             <div className="sidebar-section-title">{t("sidebar.group.downloads")}</div>
-            {navItem("download", t("nav.download"), <DownloadIcon />)}
             {navItem("queue", t("nav.queue"), <QueueIcon />)}
           </div>
           <div className="sidebar-section">

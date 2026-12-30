@@ -655,8 +655,8 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
                 <ImportIcon />
                 {t("local.import_files")}
               </button>
-              <button className="btn-secondary" onClick={() => onNavigate?.("download")}>
-                {t("nav.download")}
+              <button className="btn-secondary" onClick={() => onNavigate?.("library")}>
+                {t("nav.library")}
               </button>
             </div>
           </div>

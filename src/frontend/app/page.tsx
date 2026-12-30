@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import Sidebar from "./components/sidebar";
 import LocalMusic from "./components/localMusic";
-import Download from "./components/download";
 import Library from "./components/library";
 import Queue from "./components/queue";
 import Settings from "./components/settings";
@@ -12,9 +11,9 @@ import DesktopBridge from "./components/DesktopBridge";
 import { PlayerBar, PlayerProvider } from "./player";
 import { NAVIGATE_EVENT, type DesktopPage } from "./desktop";
 
-type PageId = "local" | "download" | "library" | "queue" | "settings" | "how-to-install";
-const PERSISTED_PAGES = ["local", "download", "library", "queue", "settings"] as const;
-const ALL_PAGES: readonly PageId[] = ["local", "download", "library", "queue", "settings", "how-to-install"];
+type PageId = "local" | "library" | "queue" | "settings" | "how-to-install";
+const PERSISTED_PAGES = ["local", "library", "queue", "settings"] as const;
+const ALL_PAGES: readonly PageId[] = ["local", "library", "queue", "settings", "how-to-install"];
 const PAGE_KEY = "amdl_page_v1";
 
 function isPersistedPage(value: string | null): value is (typeof PERSISTED_PAGES)[number] {
@@ -47,7 +46,7 @@ export default function Page() {
     setReady(true);
   }, []);
 
-  // Native menu items (⌘1…⌘4, 新建下载, 依赖安装指南…) request navigation here.
+  // Native menu items (⌘1…⌘4, 依赖安装指南…) request navigation here.
   useEffect(() => {
     const onNavigate = (event: Event) => {
       const detail = (event as CustomEvent<DesktopPage>).detail;
@@ -84,9 +83,6 @@ export default function Page() {
                 <div className="am-page-host">
                   {active === "local" && (
                     <LocalMusic onNavigate={(id) => setActive(id as PageId)} />
-                  )}
-                  {active === "download" && (
-                    <Download onNavigate={(id) => setActive(id as PageId)} />
                   )}
                   {active === "library" && (
                     <Library onNavigate={(id) => setActive(id as PageId)} />
