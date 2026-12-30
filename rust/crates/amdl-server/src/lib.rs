@@ -207,6 +207,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/local/import", post(local_library::import_tracks))
         .route("/api/local/export", post(local_library::export_tracks))
         .route("/api/local/audio/{id}", get(local_library::local_audio))
+        .route("/api/local/lyrics/{id}", get(local_library::local_lyrics))
         .route("/api/local/artwork/{id}", get(local_library::local_artwork))
         .route("/api/dependencies", get(check_dependencies))
         .route("/api/dependencies/download-progress", get(dep_progress))

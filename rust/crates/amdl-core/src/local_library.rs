@@ -35,6 +35,8 @@ const SKIP_DIR_NAMES: &[&str] = &[
 const MAX_SCAN_FILES: usize = 4000;
 const MAX_SCAN_DEPTH: usize = 6;
 const ARTWORK_CACHE_DIR: &str = "artwork-cache";
+const LYRICS_EXTENSIONS: &[&str] = &["lrc", "srt", "ttml"];
+const MAX_SIDECAR_LYRICS_BYTES: u64 = 2 * 1024 * 1024;
 
 /// One playable song on local disk, shaped like `LibrarySong` with extra
 /// local-only fields so the frontend player and tables can reuse it directly.
@@ -243,7 +245,9 @@ fn build_track(path: &Path, meta: &Metadata, size_bytes: u64, added_at: i64) -> 
         size_bytes,
         format,
         catalog_id: meta.catalog_id.clone(),
-        has_lyrics: meta.catalog_id.is_some() || meta.lyrics.is_some(),
+        has_lyrics: find_sidecar_lyrics(path).is_some()
+            || meta.catalog_id.is_some()
+            || meta.lyrics.is_some(),
         added_at,
     }
 }
@@ -337,7 +341,11 @@ pub fn sync_tracks(store: &Store, extra_roots: &[PathBuf]) -> Vec<LocalTrack> {
     let mut upserts: Vec<LocalTrack> = Vec::new();
     for (path, size) in &disk {
         if let Some(old) = existing_by_path.get(path) {
-            if old.size_bytes == *size && old.duration_ms > 0 {
+            // Sidecar `.lrc` files may appear after the audio (or after an app
+            // upgrade), so re-read metadata when a previously lyric-less track
+            // now has sidecar lyrics even though the audio size is unchanged.
+            let lyrics_changed = !old.has_lyrics && find_sidecar_lyrics(path).is_some();
+            if old.size_bytes == *size && old.duration_ms > 0 && !lyrics_changed {
                 keep.insert(old.id.clone());
                 continue;
             }
@@ -399,8 +407,14 @@ pub fn import_paths(store: &Store, raw_paths: &[String]) -> ImportSummary {
 
     let mut upserts = Vec::new();
     for (path, size) in candidates {
-        if existing_by_path.contains_key(&path) {
-            summary.skipped += 1;
+        if let Some(old) = existing_by_path.get(&path) {
+            if old.has_lyrics || find_sidecar_lyrics(&path).is_none() {
+                summary.skipped += 1;
+                continue;
+            }
+            let meta = read_metadata(&path);
+            upserts.push(build_track(&path, &meta, size, old.added_at));
+            summary.updated += 1;
             continue;
         }
         let meta = read_metadata(&path);
@@ -602,6 +616,120 @@ fn embedded_artwork(audio: &Path) -> Option<(Vec<u8>, String)> {
     })
 }
 
+/// Find a sidecar lyrics file matching the audio stem (`<song>.lrc|.srt|.ttml`),
+/// which is exactly how the download engine writes `synced_lyrics_path`.
+pub fn find_sidecar_lyrics(audio: &Path) -> Option<(PathBuf, &'static str)> {
+    let stem = audio.file_stem()?.to_str()?;
+    let dir = audio.parent()?;
+    for ext in LYRICS_EXTENSIONS {
+        for name in [
+            format!("{stem}.{ext}"),
+            format!("{stem}.{}", ext.to_ascii_uppercase()),
+        ] {
+            let candidate = dir.join(name);
+            if candidate.is_file()
+                && std::fs::metadata(&candidate)
+                    .is_ok_and(|m| m.len() <= MAX_SIDECAR_LYRICS_BYTES)
+            {
+                return Some((candidate, ext));
+            }
+        }
+    }
+    None
+}
+
+/// Convert SubRip cues into LRC lines understood by the frontend parser.
+fn srt_to_lrc(raw: &str) -> String {
+    let mut out = String::new();
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    for block in normalized.split("\n\n") {
+        let mut times: Vec<String> = Vec::new();
+        let mut text: Vec<&str> = Vec::new();
+        for line in block.lines() {
+            let trimmed = line.trim();
+            if trimmed.contains("-->") {
+                for part in trimmed.split("-->") {
+                    let Some((h, m, s, ms)) = parse_srt_timestamp(part.trim()) else {
+                        continue;
+                    };
+                    let total = h * 3600 + m * 60 + s;
+                    let mins = total / 60;
+                    let secs = total % 60;
+                    let centis = ms / 10;
+                    times.push(format!("[{mins:02}:{secs:02}.{centis:02}]"));
+                }
+            } else if !trimmed.is_empty()
+                && !trimmed.bytes().all(|b| b.is_ascii_digit() || b == b'\r')
+            {
+                text.push(trimmed);
+            }
+        }
+        if !times.is_empty() && !text.is_empty() {
+            let line = text.join(" ");
+            for stamp in times {
+                out.push_str(&stamp);
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+fn parse_srt_timestamp(raw: &str) -> Option<(u32, u32, u32, u32)> {
+    let (clock, millis) = raw.split_once([',', '.'])?;
+    let parts: Vec<u32> = clock
+        .split(':')
+        .map(|p| p.parse::<u32>())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if parts.len() != 3 {
+        return None;
+    }
+    let ms_digits = millis.chars().take(3).collect::<String>();
+    let ms = format!("{ms_digits:<3}").parse::<u32>().ok()?;
+    Some((parts[0], parts[1], parts[2], ms))
+}
+
+fn embedded_lyrics(audio: &Path) -> Option<String> {
+    let tagged = Probe::open(audio)
+        .ok()?
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    tag.get_string(ItemKey::Lyrics)
+        .or_else(|| tag.get_string(ItemKey::UnsyncLyrics))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Lyrics for a local track: sidecar `.lrc`/`.srt`/`.ttml` first, then embedded
+/// tag text. Returns `(synced_lrc, plain_text)`.
+pub fn lyrics_for_track(store: &Store, id: &str) -> Option<(Option<String>, Option<String>)> {
+    let track = store.get_local_track(id)?;
+    let audio = PathBuf::from(&track.path);
+    if let Some((path, format)) = find_sidecar_lyrics(&audio) {
+        let text = std::fs::read_to_string(&path).ok()?;
+        return match format {
+            "lrc" => Some((Some(text), None)),
+            "srt" => {
+                let lrc = srt_to_lrc(&text);
+                (!lrc.trim().is_empty()).then_some((Some(lrc), None))
+            }
+            "ttml" => {
+                let parsed = crate::lyrics::parse_ttml(&text, crate::enums::SyncedLyricsFormat::Lrc);
+                (parsed.synced.is_some() || parsed.unsynced.is_some())
+                    .then_some((parsed.synced, parsed.unsynced))
+            }
+            _ => Some((None, Some(text))),
+        };
+    }
+    embedded_lyrics(&audio).map(|plain| (None, Some(plain)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,5 +848,36 @@ mod tests {
         assert!(remove_track(&store, &tracks[0].id));
         assert!(store.list_local_tracks().is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sidecar_lyrics_are_detected_and_served() {
+        let dir = temp_dir("lyrics");
+        let audio = dir.join("03 晴天.m4a");
+        let lrc = dir.join("03 晴天.lrc");
+        std::fs::write(&audio, b"fake-audio-bytes-for-test").unwrap();
+        std::fs::write(&lrc, "[00:01.00]故事的小黄花\n[00:03.50]从出生那年就飘着\n").unwrap();
+
+        let store = Store::open(&dir.join("db.sqlite")).unwrap();
+        let summary = import_paths(&store, &[audio.to_string_lossy().to_string()]);
+        assert_eq!(summary.added, 1);
+        let track = &store.list_local_tracks()[0];
+        assert!(track.has_lyrics, "sidecar .lrc must mark has_lyrics");
+        let (synced, plain) = lyrics_for_track(&store, &track.id).unwrap();
+        assert_eq!(synced.unwrap(), "[00:01.00]故事的小黄花\n[00:03.50]从出生那年就飘着\n");
+        assert!(plain.is_none());
+
+        std::fs::write(&lrc, "[00:01.00]替换后的歌词\n").unwrap();
+        let (synced, _) = lyrics_for_track(&store, &track.id).unwrap();
+        assert_eq!(synced.unwrap(), "[00:01.00]替换后的歌词\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn srt_sidecar_converts_to_lrc() {
+        let raw = "1\n00:00:01,250 --> 00:00:04,000\n第一句\n第二句\n\n2\n00:00:05,000 --> 00:00:07,500\n第三句\n";
+        let lrc = srt_to_lrc(raw);
+        assert!(lrc.contains("[00:01.25]第一句 第二句\n"), "{lrc}");
+        assert!(lrc.contains("[00:05.00]第三句\n"), "{lrc}");
     }
 }

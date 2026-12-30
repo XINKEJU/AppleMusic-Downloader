@@ -180,6 +180,39 @@ pub async fn local_audio(
     serve_local_file(path, req, content_type).await
 }
 
+/// GET /api/local/lyrics/{id} — sidecar or embedded lyrics for a local song.
+pub async fn local_lyrics(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if !valid_id(&id) {
+        return declined(StatusCode::NOT_FOUND, "not_found");
+    }
+    let db = state.db.clone();
+    let lyrics = tokio::task::spawn_blocking({
+        let id = id.clone();
+        move || local_library::lyrics_for_track(&db, &id)
+    })
+    .await
+    .unwrap_or(None);
+    match lyrics {
+        Some((synced, plain)) => Json(json!({
+            "id": id,
+            "synced": synced,
+            "plain": plain,
+            "has_lyrics": synced.is_some() || plain.is_some(),
+        }))
+        .into_response(),
+        None => Json(json!({
+            "id": id,
+            "synced": null,
+            "plain": null,
+            "has_lyrics": false,
+        }))
+        .into_response(),
+    }
+}
+
 /// GET /api/local/artwork/{id} — embedded or sidecar cover art.
 pub async fn local_artwork(
     State(state): State<AppState>,
@@ -251,6 +284,11 @@ mod tests {
         std::fs::create_dir_all(&music).unwrap();
         let audio = music.join("03 晴天.m4a");
         std::fs::write(&audio, b"fake-audio-bytes").unwrap();
+        std::fs::write(
+            music.join("03 晴天.lrc"),
+            "[00:01.00]故事的小黄花\n",
+        )
+        .unwrap();
 
         let resp = app
             .clone()
@@ -269,6 +307,21 @@ mod tests {
         assert_eq!(body["added"], json!(1));
         let id = body["tracks"][0]["id"].as_str().unwrap().to_string();
         assert_eq!(body["tracks"][0]["title"], json!("晴天"));
+        assert_eq!(body["tracks"][0]["has_lyrics"], json!(true));
+
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get(format!("/api/local/lyrics/{id}"))
+                    .body(HttpBody::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body["has_lyrics"], json!(true));
+        assert_eq!(body["synced"], json!("[00:01.00]故事的小黄花\n"));
 
         let resp = app
             .clone()

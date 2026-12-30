@@ -13,6 +13,7 @@ import {
 import {
   mediaUrl,
   fetchLyrics,
+  fetchLocalLyrics,
   preparePlayback,
   type LyricsResponse,
 } from "./service";
@@ -20,6 +21,7 @@ import { useI18n } from "./i18n";
 import { useToast } from "./components/Toast";
 import { TrackArtwork } from "./components/TrackArtwork";
 import { LyricsDrawer } from "./components/LyricsDrawer";
+import { NowPlaying } from "./components/NowPlaying";
 import {
   LYRICS_CACHE_KEY,
   LYRICS_CACHE_MAX,
@@ -86,6 +88,9 @@ interface PlayerContextValue {
   close: () => void;
   setVolume: (volume: number) => void;
   setLyricsOpen: (open: boolean) => void;
+  /** Full-window "Now Playing" page opened from the bottom dock. */
+  nowPlaying: boolean;
+  setNowPlaying: (open: boolean) => void;
 }
 
 const PlayerContext = createContext<PlayerContextValue | null>(null);
@@ -120,6 +125,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [duration, setDuration] = useState(0);
   const [volume, setVolumeState] = useState(0.9);
   const [lyricsOpen, setLyricsOpenState] = useState(false);
+  const [nowPlayingOpen, setNowPlaying] = useState(false);
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsError, setLyricsError] = useState<string | null>(null);
@@ -493,12 +499,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [persist]);
 
   // ── lyrics: prefetched as soon as a track becomes current ──
+  // Local songs read their sidecar `.lrc`/`.srt`/`.ttml` (or embedded lyrics)
+  // from disk first; only catalog songs without local lyrics hit the online API.
+  const lyricsKey = isLocalTrack(track)
+    ? `local:${track?.id ?? ""}`
+    : catalogIdFor(track);
   const lyricsCatalogId = catalogIdFor(track);
   useEffect(() => {
     setLyricsError(null);
-    if (!lyricsCatalogId) {
-      // Nothing to look up (e.g. restored session for an unmatched song):
-      // close the panel instead of showing a misleading "no lyrics" state.
+    if (!track || !lyricsKey) {
       setLyrics(null);
       setLyricsLoading(false);
       if (lyricsOpenRef.current) {
@@ -508,40 +517,67 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       }
       return;
     }
-    const mem = lyricsCacheRef.current.get(lyricsCatalogId);
+    const mem = lyricsCacheRef.current.get(lyricsKey);
     if (mem) {
       setLyrics(mem);
       setLyricsLoading(false);
       return;
     }
-    const local = readCachedLyrics(lyricsCatalogId);
-    if (local) {
-      lyricsCacheRef.current.set(lyricsCatalogId, local);
-      setLyrics(local);
+    const cached = readCachedLyrics(lyricsKey);
+    if (cached) {
+      lyricsCacheRef.current.set(lyricsKey, cached);
+      setLyrics(cached);
       setLyricsLoading(false);
       return;
     }
     let cancelled = false;
+    const apply = (res: LyricsResponse, key: string) => {
+      if (cancelled) return;
+      lyricsCacheRef.current.set(key, res);
+      writeCachedLyrics(key, res);
+      setLyrics(res);
+      setLyricsLoading(false);
+    };
+    const onlineFallback = () => {
+      if (!lyricsCatalogId) {
+        setLyrics(null);
+        setLyricsLoading(false);
+        if (lyricsOpenRef.current) {
+          lyricsOpenRef.current = false;
+          setLyricsOpenState(false);
+          persist();
+        }
+        return;
+      }
+      fetchLyrics(lyricsCatalogId)
+        .then((res) => apply(res, lyricsCatalogId))
+        .catch((err) => {
+          if (cancelled) return;
+          setLyricsError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setLyricsLoading(false);
+        });
+    };
     setLyrics(null);
     setLyricsLoading(true);
-    fetchLyrics(lyricsCatalogId)
-      .then((res) => {
-        if (cancelled) return;
-        lyricsCacheRef.current.set(lyricsCatalogId, res);
-        writeCachedLyrics(lyricsCatalogId, res);
-        setLyrics(res);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setLyricsError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLyricsLoading(false);
-      });
+    if (isLocalTrack(track)) {
+      fetchLocalLyrics(track.id)
+        .then((res) => {
+          if (cancelled) return;
+          if (res.has_lyrics) apply(res, lyricsKey);
+          else onlineFallback();
+        })
+        .catch(() => {
+          if (!cancelled) onlineFallback();
+        });
+    } else {
+      onlineFallback();
+    }
     return () => {
       cancelled = true;
     };
-  }, [lyricsCatalogId, persist]);
+  }, [track, lyricsKey, lyricsCatalogId, persist]);
 
   // Warm up the next queue item's lyrics after the current one settles, so
   // opening the drawer on the following track is instant as well.
@@ -552,20 +588,23 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const index = list.findIndex((item) => item.id === track.id);
     if (index < 0) return;
     const upcoming = list[(index + 1) % list.length];
-    const nextId = catalogIdFor(upcoming);
-    if (!nextId || nextId === lyricsCatalogId || lyricsCacheRef.current.has(nextId)) return;
-    const local = readCachedLyrics(nextId);
-    if (local) {
-      lyricsCacheRef.current.set(nextId, local);
+    const nextKey = isLocalTrack(upcoming) ? `local:${upcoming.id}` : catalogIdFor(upcoming);
+    if (!nextKey || nextKey === lyricsKey || lyricsCacheRef.current.has(nextKey)) return;
+    const cached = readCachedLyrics(nextKey);
+    if (cached) {
+      lyricsCacheRef.current.set(nextKey, cached);
       return;
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      fetchLyrics(nextId)
+      const req = isLocalTrack(upcoming)
+        ? fetchLocalLyrics(upcoming.id)
+        : fetchLyrics(nextKey);
+      req
         .then((res) => {
-          if (cancelled) return;
-          lyricsCacheRef.current.set(nextId, res);
-          writeCachedLyrics(nextId, res);
+          if (cancelled || !res.has_lyrics) return;
+          lyricsCacheRef.current.set(nextKey, res);
+          writeCachedLyrics(nextKey, res);
         })
         .catch(() => {
           /* warm-up is best effort */
@@ -575,7 +614,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [track, queue, lyricsCatalogId]);
+  }, [track, queue, lyricsKey]);
 
   const syncedLines = useMemo<SyncedLine[]>(
     () => (lyrics?.synced ? parseLrc(lyrics.synced) : []),
@@ -625,7 +664,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       duration,
       volume,
       lyricsOpen,
-      hasLyrics: !!lyricsCatalogId,
+      hasLyrics: hasLyricsContent || !!lyricsCatalogId,
       lyrics,
       lyricsLoading,
       lyricsError,
@@ -637,6 +676,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       close,
       setVolume,
       setLyricsOpen,
+      nowPlaying: nowPlayingOpen,
+      setNowPlaying,
     }),
     [
       track,
@@ -648,6 +689,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       duration,
       volume,
       lyricsOpen,
+      nowPlayingOpen,
+      hasLyricsContent,
       lyricsCatalogId,
       lyrics,
       lyricsLoading,
@@ -660,6 +703,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       close,
       setVolume,
       setLyricsOpen,
+      setNowPlaying,
     ],
   );
 
@@ -739,6 +783,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           onClose={() => setLyricsOpen(false)}
         />
       )}
+      <NowPlaying />
     </PlayerContext.Provider>
   );
 }
@@ -765,7 +810,14 @@ export function PlayerBar() {
   const volumeStyle = { "--range-pct": `${Math.round(player.volume * 100)}%` } as React.CSSProperties;
 
   return (
-    <div className="player-dock">
+    <div
+      className="player-dock"
+      title={t("nowplaying.open")}
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest("button, input, select, textarea, a, [data-no-now-playing]")) return;
+        player.setNowPlaying(true);
+      }}
+    >
       <div
         className="player-dock-bg"
         aria-hidden="true"
@@ -773,7 +825,13 @@ export function PlayerBar() {
           background: `linear-gradient(100deg, ${tintA}40 0%, transparent 44%, ${tintB}33 100%)`,
         }}
       />
-      <div className="player-track">
+      <button
+        type="button"
+        className="player-track"
+        onClick={() => player.setNowPlaying(true)}
+        title={t("nowplaying.open")}
+        aria-label={t("nowplaying.open")}
+      >
         <TrackArtwork key={track.id} track={track} className="player-art" iconSize={20} />
         <div className="min-w-0">
           <div className="player-title" title={track.title}>{track.title}</div>
@@ -781,7 +839,7 @@ export function PlayerBar() {
             {player.preparing ? t("player.preparing") : track.artist}
           </div>
         </div>
-      </div>
+      </button>
 
       <div className="player-center">
         <div className="player-controls">

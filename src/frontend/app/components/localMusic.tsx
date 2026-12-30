@@ -671,7 +671,7 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
             <div className="empty-title">{t("library.no_match")}</div>
           </div>
         ) : (
-          <section className="table-panel">
+          <section className="table-panel is-local">
             {tableHead}
             {visible.map(renderRow)}
             {visible.length < filtered.length && (

@@ -674,6 +674,15 @@ export async function fetchLyrics(catalogId: string): Promise<LyricsResponse> {
   return (await res.json()) as LyricsResponse;
 }
 
+/** Lyrics for a local song: sidecar `.lrc`/`.srt`/`.ttml` or embedded tag. */
+export async function fetchLocalLyrics(localId: string): Promise<LyricsResponse> {
+  const res = await fetch(apiUrl(`/api/local/lyrics/${encodeURIComponent(localId)}`));
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, `local_lyrics_${res.status}`));
+  }
+  return (await res.json()) as LyricsResponse;
+}
+
 // ── 完整播放（服务端播放缓存） ─────────────────────────────────
 
 export interface PreparePlaybackResponse {
