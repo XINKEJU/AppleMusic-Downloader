@@ -30,6 +30,7 @@ pub mod local_library;
 pub mod playback;
 pub mod native;
 pub mod native_embedded;
+pub mod session_sync;
 pub mod wrapper;
 
 /// Tasks are serialised at the manager level: `options.max_concurrent_downloads`
@@ -202,6 +203,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/native/login", post(native::native_login))
         .route("/api/native/login/2fa", post(native::native_login_2fa))
         .route("/api/native/logout", post(native::native_logout))
+        .route("/api/native/sync-session", post(native::native_sync_session))
         .route("/api/wrapper/status", get(wrapper::wrapper_status))
         .route("/api/wrapper/test", post(wrapper::wrapper_test))
         .route("/api/account", get(library::account_status))
@@ -258,10 +260,18 @@ pub async fn serve_listener(
         tokio::spawn(async move { library::warm_account(&warm).await; });
         let warm = state.clone();
         tokio::spawn(async move { library::warm_catalog_api(&warm).await; });
+        let warm = state.clone();
         let native = state.native.clone();
         tokio::spawn(async move {
-            if let Err(err) = native.ensure_running().await {
-                tracing::debug!(error = %err, "bundled native runtime not ready yet");
+            match native.ensure_running().await {
+                Ok(url) => {
+                    if session_sync::should_sync_on_startup() {
+                        if let Err(err) = session_sync::sync_from_native(&url, &warm.caches).await {
+                            tracing::debug!(error = %err, "native web session sync skipped");
+                        }
+                    }
+                }
+                Err(err) => tracing::debug!(error = %err, "bundled native runtime not ready yet"),
             }
         });
     }
@@ -307,6 +317,16 @@ async fn save_settings(State(state): State<AppState>, Json(payload): Json<Value>
     // When the bundled helper is running, its ephemeral loopback URL is the
     // source of truth; never let a stale settings form overwrite it.
     let mut patch = payload;
+    // If the user points cookies_path at a custom file, drop the native-sync
+    // marker so logout never deletes their imported cookies.
+    if let Some(obj) = patch.as_object_mut() {
+        if let Some(cookies) = obj.get("cookies_path").and_then(Value::as_str) {
+            let managed = library::session_cookies_path().to_string_lossy().to_string();
+            if cookies.trim() != managed {
+                obj.insert("cookies_source".into(), json!(""));
+            }
+        }
+    }
     if native_embedded::NativeSupervisor::embedded_allowed() {
         if let Some(url) = state.native.running_url().await {
             if let Some(obj) = patch.as_object_mut() {

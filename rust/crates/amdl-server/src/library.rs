@@ -125,7 +125,7 @@ pub fn clear_session_files() {
         .map(|p| p == managed)
         .unwrap_or(false);
     if current_cookies.is_empty() || points_at_managed {
-        let _ = settings::merge_and_save(&json!({ "cookies_path": "" }));
+        let _ = settings::merge_and_save(&json!({ "cookies_path": "", "cookies_source": "" }));
     }
 }
 

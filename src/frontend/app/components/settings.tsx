@@ -33,6 +33,8 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const [native2faPending, setNative2faPending] = useState(false);
   const [nativeAuthBusy, setNativeAuthBusy] = useState(false);
   const [nativeAuthMsg, setNativeAuthMsg] = useState("");
+  const [syncingSession, setSyncingSession] = useState(false);
+  const [syncMsg, setSyncMsg] = useState("");
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const refreshNativeStatus = useCallback(async () => {
@@ -65,9 +67,22 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
     }
   }, [form.native_lite_enabled, form.native_lite_url, nativeStatus?.bundled]);
 
+  const loginSyncMessage = useCallback((data: { cookie_sync?: { ok?: boolean; error?: string | null } }, okZh: string, okEn: string) => {
+    const sync = data.cookie_sync;
+    if (sync && sync.ok === false) {
+      return locale === "zh"
+        ? `✓ ${okZh}；网页登录态同步失败：${sync.error || "未知错误"}（可点「重新同步登录态」重试）`
+        : `✓ ${okEn}; web session sync failed: ${sync.error || "unknown error"}`;
+    }
+    return locale === "zh"
+      ? `✓ ${okZh}，已自动同步到播放器与下载，无需浏览器导入 cookies`
+      : `✓ ${okEn}; shared with the player automatically — no browser cookie import needed`;
+  }, [locale]);
+
   const loginNative = useCallback(async () => {
     setNativeAuthBusy(true);
     setNativeAuthMsg("");
+    setSyncMsg("");
     try {
       const res = await fetch(apiUrl("/api/native/login"), {
         method: "POST",
@@ -82,19 +97,21 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
         setNativeAuthMsg(locale === "zh" ? "请输入 6 位双重认证验证码" : "Enter the 6-digit 2FA code");
       } else {
         setNative2faPending(false);
-        setNativeAuthMsg(locale === "zh" ? "✓ Apple ID 登录成功，内置原生引擎已就绪" : "✓ Signed in; bundled native engine is ready");
+        setNativeAuthMsg(loginSyncMessage(data, "Apple ID 登录成功，内置原生引擎已就绪", "Signed in; bundled native engine is ready"));
         await refreshNativeStatus();
+        await refreshSettings();
       }
     } catch (err) {
       setNativeAuthMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setNativeAuthBusy(false);
     }
-  }, [nativeAppleId, nativePassword, locale, refreshNativeStatus]);
+  }, [nativeAppleId, nativePassword, locale, refreshNativeStatus, refreshSettings, loginSyncMessage]);
 
   const verifyNative2fa = useCallback(async () => {
     setNativeAuthBusy(true);
     setNativeAuthMsg("");
+    setSyncMsg("");
     try {
       const res = await fetch(apiUrl("/api/native/login/2fa"), {
         method: "POST",
@@ -105,27 +122,50 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
       if (!res.ok) throw new Error(data.detail || data.message || (locale === "zh" ? "验证失败" : "Verification failed"));
       setNative2faPending(false);
       setNative2fa("");
-      setNativeAuthMsg(locale === "zh" ? "✓ 双重认证通过，内置原生引擎已就绪" : "✓ 2FA verified; bundled native engine is ready");
+      setNativeAuthMsg(loginSyncMessage(data, "双重认证通过，内置原生引擎已就绪", "2FA verified; bundled native engine is ready"));
       await refreshNativeStatus();
+      await refreshSettings();
     } catch (err) {
       setNativeAuthMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setNativeAuthBusy(false);
     }
-  }, [native2fa, locale, refreshNativeStatus]);
+  }, [native2fa, locale, refreshNativeStatus, refreshSettings, loginSyncMessage]);
+
+  const syncSession = useCallback(async () => {
+    setSyncingSession(true);
+    setSyncMsg("");
+    try {
+      const res = await fetch(apiUrl("/api/native/sync-session"), { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.detail || data.error || (locale === "zh" ? "同步失败" : "Sync failed"));
+      }
+      setSyncMsg(locale === "zh"
+        ? `✓ 已同步登录态（区域 ${data.storefront || "自动"}），播放器与下载共用同一 Apple ID`
+        : `✓ Session synced (region ${data.storefront || "auto"})`);
+      await refreshSettings();
+    } catch (err) {
+      setSyncMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingSession(false);
+    }
+  }, [locale, refreshSettings]);
 
   const logoutNative = useCallback(async () => {
     setNativeAuthBusy(true);
     setNativeAuthMsg("");
+    setSyncMsg("");
     try {
       const res = await fetch(apiUrl("/api/native/logout"), { method: "POST" });
       if (res.ok) setNativeStatus((await res.json()) as NativeStatus);
       setNative2faPending(false);
       setNativeAuthMsg(locale === "zh" ? "已退出内置原生引擎的 Apple ID 登录" : "Signed out of the bundled native engine");
+      await refreshSettings();
     } finally {
       setNativeAuthBusy(false);
     }
-  }, [locale]);
+  }, [locale, refreshSettings]);
 
   const refreshWrapperStatus = useCallback(async () => {
     try {
@@ -610,10 +650,32 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                     {nativeAuthMsg}
                   </div>
                 )}
+                {nativeStatus.authenticated && (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      disabled={syncingSession}
+                      onClick={() => void syncSession()}
+                    >
+                      {syncingSession ? "…" : (locale === "zh" ? "↻ 重新同步登录态" : "↻ Re-sync session")}
+                    </button>
+                    {form.cookies_source === "native" && (
+                      <span className="text-[11.5px]" style={{ color: "var(--success)" }}>
+                        {locale === "zh" ? "已同步到主程序" : "Shared with app"}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {syncMsg && (
+                  <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    {syncMsg}
+                  </div>
+                )}
                 <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                   {locale === "zh"
-                    ? "Apple ID 凭据仅发送给本机内置引擎，不写入软件配置文件。"
-                    : "Apple ID credentials go only to the local bundled engine and are never written to the app settings file."}
+                    ? "凭据仅发送给本机内置引擎，不写入配置文件；登录成功后自动分享 media-user-token 给播放器与下载，无需再从浏览器导出导入 cookies。"
+                    : "Credentials go only to the local bundled engine and are never written to settings. On sign-in the media-user-token is shared with the player automatically — no browser cookie export/import needed."}
                 </div>
               </div>
             </div>
@@ -739,6 +801,13 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               checking={checking === "N_m3u8DL-RE"}
               onCheck={() => checkDep("N_m3u8DL-RE", form.nm3u8dlre_path)}
             />
+            {form.cookies_source === "native" && (
+              <div className="text-[11.5px]" style={{ color: "var(--success)", padding: "0 0 4px 2px" }}>
+                {locale === "zh"
+                  ? "✓ 当前由内置 Apple ID 登录自动同步，无需手动导入 cookies（修改此项将恢复为手动模式）"
+                  : "✓ Automatically synced from the bundled Apple ID sign-in; no manual cookie import needed"}
+              </div>
+            )}
             <DepRow
               label={t("settings.cookies_path")}
               value={form.cookies_path}

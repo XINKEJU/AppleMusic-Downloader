@@ -15,6 +15,7 @@ use amdl_core::native_lite::NativeLiteClient;
 use amdl_core::settings::{self, NativeLiteConfig};
 
 use crate::native_embedded::NativeSupervisor;
+use crate::session_sync;
 use crate::AppState;
 
 #[derive(Debug, Serialize)]
@@ -286,6 +287,23 @@ fn field<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
     payload.get(key).and_then(|v| v.as_str()).map(str::trim)
 }
 
+/// Best-effort install of the native music token as the app's web session.
+/// A sync failure never blocks Atmos sign-in; the reason is returned to the UI.
+async fn with_cookie_sync(mut value: Value, state: &AppState, url: &str) -> Value {
+    let sync = session_sync::sync_from_native(url, &state.caches)
+        .await
+        .unwrap_or_else(|err| session_sync::SyncResult {
+            ok: false,
+            storefront: None,
+            cookies_path: None,
+            error: Some(err),
+        });
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("cookie_sync".into(), sync.to_json());
+    }
+    value
+}
+
 pub async fn native_login(
     State(state): State<AppState>,
     Json(payload): Json<Value>,
@@ -305,7 +323,15 @@ pub async fn native_login(
             .into_response();
     };
     match state.native.login(username, password).await {
-        Ok(value) => Json(value).into_response(),
+        Ok(value) => {
+            let sync_url = value.get("url").and_then(Value::as_str).map(str::to_string);
+            let value = if let Some(url) = sync_url {
+                with_cookie_sync(value, &state, &url).await
+            } else {
+                value
+            };
+            Json(value).into_response()
+        }
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({"detail": err, "message": err})),
@@ -326,7 +352,15 @@ pub async fn native_login_2fa(
             .into_response();
     };
     match state.native.login_2fa(code).await {
-        Ok(value) => Json(value).into_response(),
+        Ok(value) => {
+            let sync_url = value.get("url").and_then(Value::as_str).map(str::to_string);
+            let value = if let Some(url) = sync_url {
+                with_cookie_sync(value, &state, &url).await
+            } else {
+                value
+            };
+            Json(value).into_response()
+        }
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({"detail": err, "message": err})),
@@ -337,8 +371,44 @@ pub async fn native_login_2fa(
 
 pub async fn native_logout(State(state): State<AppState>) -> Json<Value> {
     state.native.logout().await;
+    session_sync::clear_synced_session(&state.caches);
     let status = effective_status(&state, false).await;
     Json(serde_json::to_value(status).unwrap_or_else(|_| json!({})))
+}
+
+/// Reinstall the app's web session from the current native-lite backend
+/// (bundled helper or configured remote native-lite).
+pub async fn native_sync_session(State(state): State<AppState>) -> Response {
+    let url = if let Some(url) = state.native.running_url().await {
+        Ok(url)
+    } else if NativeSupervisor::embedded_allowed() {
+        state.native.ensure_running().await
+    } else {
+        let cfg = settings::native_lite_config_from(&settings::load());
+        if cfg.enabled {
+            Ok(cfg.url)
+        } else {
+            Err("原生服务未启用，无法同步登录态".to_string())
+        }
+    };
+    let url = match url {
+        Ok(url) => url,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "detail": err, "error": err})),
+            )
+                .into_response()
+        }
+    };
+    match session_sync::sync_from_native(&url, &state.caches).await {
+        Ok(result) => Json(result.to_json()).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "detail": err, "error": err})),
+        )
+            .into_response(),
+    }
 }
 
 #[cfg(test)]

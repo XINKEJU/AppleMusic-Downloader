@@ -377,3 +377,16 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
 - **路径修复**：`NativeSupervisor::bundled_server()` 此前只找 `native-lite/native-runtime/native-lite-server`，而 `bundle.resources` 实际布局为 `native-lite/native-lite-server`，导致打包后的 `.app` 识别不到内置引擎；现同时兼容两种布局。
 - **前端**：`settings.tsx` 在「Dolby Atmos 原版 · macOS 原生」顶部增加当前模式徽章与一键按钮「⇄ 切换到远程服务 / ⇄ 切换到内置原生」，切换后重新拉取设置与两端探测状态，远程未配置地址时给出填写提示；顺手修正误用的 `--warning` 变量为 `--warn`。
 - **验证**：`cargo test --workspace` 全通过（新增模式切换往返与 loopback 判定单测），`amdl-server` clippy 零告警；`npm test` 11/11、`tsc --noEmit`、`npm run build` 通过；隔离数据目录实测「初始内置 → 一键远程 → 一键内置」设置与状态联动正确，无 token 401 正常。
+
+## 24. 一次登录：内置原生引擎自动同步 media-user-token 给主程序（同日第十六轮）
+
+- **需求**：设置页已有 Apple ID + 2FA 登录内置原生引擎，不应再让用户去浏览器导出/导入 `cookies.txt`。
+- **可行性依据**：`NativeLiteClient::token()` 返回的 `music_token` 是 Apple Music Android 客户端 music user token；现有 `AppleMusicApi::create_from_wrapper()` 已把 wrapper 的同类 `music_user_token` 直接作为 `media-user-token` 请求 `music.apple.com`，因此两者同构。
+- **新模块 `amdl-server/src/session_sync.rs`**：
+  - `native_music_token(url)` 从 `/token` 取 `music_token` 与 `region`；
+  - `validate_web_token()` 先以 `AppleMusicApi::create(..., Some(token))` 打一次 `account info` 校验，失败则不落盘、不覆盖用户已有 cookie；
+  - `write_web_cookies()` 原子写入 `data_dir()/apple-cookies.txt`（Netscape 格式，0600），更新 `settings.cookies_path` 与 `cookies_source: "native"`，清空 account/library/catalog 缓存；
+  - `clear_synced_session()` 仅在 `cookies_source == "native"` 时清理，用户自导入 cookie 不受影响。
+- **触发点**：`/api/native/login` 与 `/api/native/login/2fa` 成功后自动同步并把 `cookie_sync` 附在响应里（同步失败不阻断 Atmos 登录）；服务启动时若 `should_sync_on_startup()` 为真（此前由原生同步、或本地没有可用网页 cookie）后台恢复；新增 `POST /api/native/sync-session` 手动重新同步；`/api/native/logout` 联动清理原生同步的网页 cookie；`save_settings` 在用户改 `cookies_path` 为自定义文件时清除 `cookies_source` 标记。
+- **前端**：`FormState` 增加 `cookies_source`；登录提示区分同步成功/失败；原生登录区块与 `cookies_path` 行显示「已同步到主程序」徽章，并提供「↻ 重新同步登录态」按钮。
+- **验证**：`cargo test --workspace` 全通过（新增 token 读取/校验与 Netscape 往返单测），`amdl-server` clippy 零告警；`npm test` 11/11、`tsc --noEmit`、前端构建通过；隔离实例 mock `/token` 冒烟验证假 token 被 Apple 403 拒绝时返回明确错误且用户导入的 `cookies_path` 未被覆盖，无 token 401。真实 token 需本人 Apple ID 登录实测。

@@ -33,6 +33,8 @@ export function mediaUrl(path: string): string {
 export interface FormState {
   urls: string;
   cookies_path: string;
+  /** "native" when cookies_path is auto-synced from the bundled Apple ID sign-in. */
+  cookies_source?: string;
   output_path: string;
   temp_path: string;
   ffmpeg_path: string;
