@@ -23,6 +23,7 @@ pub mod library;
 pub mod local_library;
 pub mod lyrics;
 pub mod m3u8;
+pub mod native_lite;
 pub mod options;
 pub mod paths;
 pub mod playback;

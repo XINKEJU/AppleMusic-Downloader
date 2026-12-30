@@ -186,7 +186,7 @@ async fn stage_song_inner(
   };
   let ctx = DownloadContext {
     cdm,
-    wrapper: None,
+    ..Default::default()
   };
 
   // Playback always uses web AAC regardless of the configured download codec:

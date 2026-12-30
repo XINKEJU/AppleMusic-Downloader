@@ -997,9 +997,15 @@ fn decrypt_track_hex(
     use_cenc: bool,
     use_single_content_key: bool,
     file_backed: bool,
+    iv_override: Option<[u8; 16]>,
 ) -> MuxResult<DecryptedTrack> {
     let mut track = extract_song(input_path, handler_type, true).map_err(io_err)?;
     let mut enc_info = track.encryption_info.clone().unwrap_or_default();
+    if let Some(iv) = iv_override {
+        // native-lite's /key?format=aes128cbc returns a self-verified constant IV
+        // extracted from the same FairPlay white-box context as the content key.
+        enc_info.constant_iv = iv.to_vec();
+    }
     if use_cenc {
         enc_info.scheme_type = "cenc".to_string();
         enc_info.crypt_byte_block = 0;
@@ -1552,7 +1558,7 @@ fn validate_output_audio(path: &str) -> MuxResult<()> {
     Ok(())
 }
 
-pub fn decrypt_and_mux_hex(
+fn decrypt_and_mux_hex_inner(
     decryption_key_audio: String,
     input_audio_path: String,
     output_path: String,
@@ -1561,6 +1567,7 @@ pub fn decrypt_and_mux_hex(
     use_cenc: bool,
     use_single_content_key: bool,
     m4v_brand: bool,
+    iv_override: Option<[u8; 16]>,
 ) -> MuxResult<()> {
     (move || {
         let audio = decrypt_track_hex(
@@ -1570,6 +1577,7 @@ pub fn decrypt_and_mux_hex(
             use_cenc,
             use_single_content_key || input_video_path.is_some(),
             input_video_path.is_some(),
+            iv_override,
         )?;
         let video = if let Some(video_path) = input_video_path.as_ref() {
             Some(decrypt_track_hex(
@@ -1581,6 +1589,7 @@ pub fn decrypt_and_mux_hex(
                 use_cenc,
                 true,
                 true,
+                None,
             )?)
         } else {
             None
@@ -1622,6 +1631,55 @@ pub fn decrypt_and_mux_hex(
         .map_err(io_err)?;
         validate_output_audio(&output_path)
     })()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn decrypt_and_mux_hex(
+    decryption_key_audio: String,
+    input_audio_path: String,
+    output_path: String,
+    decryption_key_video: Option<String>,
+    input_video_path: Option<String>,
+    use_cenc: bool,
+    use_single_content_key: bool,
+    m4v_brand: bool,
+) -> MuxResult<()> {
+    decrypt_and_mux_hex_inner(
+        decryption_key_audio,
+        input_audio_path,
+        output_path,
+        decryption_key_video,
+        input_video_path,
+        use_cenc,
+        use_single_content_key,
+        m4v_brand,
+        None,
+    )
+}
+
+/// Decrypt a FairPlay dual-key stream locally with the `(key, iv)` pair returned
+/// by `native-lite`'s `/key?format=aes128cbc` endpoint. No Linux wrapper or TCP
+/// sample-decryption service is required.
+pub fn decrypt_and_mux_native_key(
+    key_hex: String,
+    iv_hex: String,
+    input_audio_path: String,
+    output_path: String,
+    use_single_content_key: bool,
+    m4v_brand: bool,
+) -> MuxResult<()> {
+    let iv = key_bytes(&iv_hex)?;
+    decrypt_and_mux_hex_inner(
+        key_hex,
+        input_audio_path,
+        output_path,
+        None,
+        None,
+        false,
+        use_single_content_key,
+        m4v_brand,
+        Some(iv),
+    )
 }
 
 pub fn decrypt_and_mux_wrapper(

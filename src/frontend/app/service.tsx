@@ -58,6 +58,21 @@ export interface FormState {
   wrapper_url?: string;
   wrapper_decrypt_host?: string;
   wrapper_decrypt_port?: number | string;
+  native_lite_enabled?: boolean;
+  native_lite_url?: string;
+}
+
+export interface NativeStatus {
+  configured: boolean;
+  enabled: boolean;
+  endpoint: string;
+  reachable: boolean;
+  authenticated: boolean;
+  key_capable: boolean;
+  key_formats: string[];
+  regions: string[];
+  apple_id: string | null;
+  message: string;
 }
 
 export interface WrapperStatus {
@@ -159,6 +174,8 @@ export const DEFAULT_FORM: FormState = {
   wrapper_url: "",
   wrapper_decrypt_host: "127.0.0.1",
   wrapper_decrypt_port: 10020,
+  native_lite_enabled: true,
+  native_lite_url: "http://127.0.0.1:12340",
 };
 
 // ── 状态映射 ──────────────────────────────────────────────────

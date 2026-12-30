@@ -140,29 +140,29 @@ export default function HowToInstallDependencies({ onBack }: { onBack: () => voi
         {/* ── Verify hint ── */}
         <div className="install-verify">{t("install.verify")}</div>
 
-        {/* ── Dolby Atmos / wrapper-v2 ── */}
+        {/* ── Dolby Atmos / macOS native-lite ── */}
         <section className="install-dep" style={{ marginTop: 28 }}>
           <h3 className="install-dep-name">
-            {locale === "zh" ? "Dolby Atmos 原版（wrapper-v2 0.0.2）" : "Dolby Atmos original (wrapper-v2 0.0.2)"}
+            {locale === "zh" ? "Dolby Atmos 原版（macOS 原生，无需 Docker）" : "Dolby Atmos Lossless (macOS native, no Docker)"}
           </h3>
           <p className="install-dep-desc">
             {locale === "zh"
-              ? "Atmos 是 FairPlay 双密钥流，需要本机 Linux 容器提供解密服务。除自备安装包与 Apple ID 登录外，可一键完成配置。"
-              : "Atmos uses FairPlay dual-key streams and needs a local Linux container for decryption. Everything except your own APK and Apple ID sign-in can be set up in one script."}
+              ? "Atmos 是 FairPlay 双密钥流。macOS 原生服务在 Apple Silicon 上直接加载 Apple Music Android arm64 库，导出经校验的 AES-128-CBC 密钥后由本软件在本机硬件解密；不需要 Docker、Linux 虚拟机或自己准备 APK。仅需你本人登录 Apple ID。"
+              : "Atmos uses FairPlay dual-key streams. The macOS native service loads Apple Music's Android arm64 libraries directly on Apple Silicon, exports a self-verified AES-128-CBC key, and this app decrypts locally with hardware AES — no Docker, Linux VM or APK needed. Only your own Apple ID sign-in is required."}
           </p>
           <ol className="install-steps">
             {(locale === "zh"
               ? [
-                  "安装 Docker Desktop for Mac（brew install --cask docker-desktop）并启动，等待菜单栏鲸鱼图标就绪。",
-                  "自行合法取得 Apple Music for Android 3.6.0-beta build 1109 安装包（.apk / .apkm），放到 ~/.amdl-wrapper-v2/apple-music.apk。",
-                  "在项目目录执行 bash scripts/setup-atmos-wrapper.sh；脚本会检出 0.0.2、校验原生库、构建容器并引导登录 Apple ID。",
-                  "重启本软件，或在「设置 → Dolby Atmos 原版 · Wrapper v2」点「检测连接」，看到「✓ 已就绪」即可下载 Atmos 原版。",
+                  "在项目根目录执行 bash scripts/setup-atmos-native.sh；脚本会下载并 SHA-256 校验官方 macOS arm64 运行时（约 32 MB）。",
+                  "按提示输入 Apple ID 与密码（不回显、不落盘），如有双重认证按提示输入 6 位验证码；会话仅保存在本机 ~/.amdl-native/session。",
+                  "脚本会启动后台常驻服务（127.0.0.1:12340）并自动写入软件设置，可运行 bash scripts/setup-atmos-native.sh status 随时查看状态。",
+                  "在「设置 → Dolby Atmos 原版 · macOS 原生」点「检测连接」，看到「✓ 已就绪」后选择 Atmos 原版即可下载；非 Atmos 歌曲自动回退 AAC (web)。",
                 ]
               : [
-                  "Install and launch Docker Desktop for Mac (brew install --cask docker-desktop).",
-                  "Place your own legally obtained Apple Music for Android 3.6.0-beta build 1109 package at ~/.amdl-wrapper-v2/apple-music.apk.",
-                  "Run bash scripts/setup-atmos-wrapper.sh in the project root; it checks out 0.0.2, verifies native libraries, builds the container and guides Apple ID sign-in.",
-                  "Restart this app or click Test connection under Settings → Dolby Atmos · Wrapper v2; once Ready is shown, Atmos downloads work.",
+                  "Run bash scripts/setup-atmos-native.sh in the project root; it downloads and SHA-256 verifies the official macOS arm64 runtime (~32 MB).",
+                  "Enter your Apple ID and hidden password when prompted, plus the 6-digit 2FA code if required; the session stays local in ~/.amdl-native/session.",
+                  "The script starts a background service (127.0.0.1:12340) and saves the address in app settings; use bash scripts/setup-atmos-native.sh status anytime.",
+                  "Click Test connection under Settings → Dolby Atmos Lossless · macOS Native; once Ready is shown, select Atmos and download. Non-Atmos songs fall back to AAC (web).",
                 ]
             ).map((step, i) => (
               <li key={i} className="install-step">
@@ -171,6 +171,11 @@ export default function HowToInstallDependencies({ onBack }: { onBack: () => voi
               </li>
             ))}
           </ol>
+          <p className="install-dep-desc" style={{ marginTop: 10 }}>
+            {locale === "zh"
+              ? "跨平台备选：若使用 Intel Mac 或远程 Linux 服务器，仍可在下方「备选 · Wrapper v2」中配置 Docker 容器或远程服务。"
+              : "Cross-platform fallback: on Intel Macs or a remote Linux server, configure the Docker/remote wrapper-v2 option below."}
+          </p>
         </section>
       </div>
     </div>

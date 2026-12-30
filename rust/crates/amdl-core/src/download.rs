@@ -21,6 +21,7 @@ use crate::interface::{
     WidevineCdm,
 };
 use crate::lyrics::{lyrics_ttml_from_song, parse_ttml, Lyrics};
+use crate::native_lite::{self, NativeLiteClient};
 use crate::options::DownloadOptions;
 use crate::tagging::{CoverArt, MediaTags};
 use crate::template::{self, PlaylistTags};
@@ -137,6 +138,9 @@ pub fn parse_song_meta(song_json: &Value) -> Result<SongMeta, ApiError> {
 pub struct DownloadContext {
     pub cdm: Option<Arc<dyn WidevineCdm>>,
     pub wrapper: Option<Arc<WrapperApi>>,
+    /// macOS native-lite backend (no Docker/Linux): supplies a self-verified
+    /// AES-128-CBC `(key, iv)` so dual-key FairPlay decryption runs locally.
+    pub native: Option<Arc<NativeLiteClient>>,
 }
 
 /// Per-song parameters (codec, output options, library/playlist context).
@@ -392,9 +396,9 @@ where
     let plan = if stream.drm_free {
         DecryptPlan::DrmFree
     } else if let Some(key) = stream.fairplay_key.clone() {
-        if ctx.wrapper.is_none() {
+        if ctx.native.is_none() && ctx.wrapper.is_none() {
             return Err(ApiError::Invalid(
-                "format requires wrapper-v2 for FairPlay content key (dual-key stream); configure AMDL_WRAPPER_URL or choose a standard codec"
+                "format requires native-lite or wrapper-v2 for FairPlay content key (dual-key stream); enable macOS native Atmos or configure AMDL_WRAPPER_URL"
                     .into(),
             ));
         }
@@ -473,30 +477,51 @@ where
                 .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
             }
             DecryptPlan::FairPlay { key } => {
-                let wrapper = ctx.wrapper.as_ref().expect("wrapper checked above");
-                let host = wrapper.decrypt_host.clone();
-                let port = wrapper.decrypt_port;
-                let track_id = media_id.clone();
                 let single_key = stream.use_single_content_key;
                 let staging_clone = staging_str.clone();
                 let final_clone = final_str.clone();
-                tokio::task::spawn_blocking(move || {
-                    amdl_mux::decrypt_and_mux_wrapper(
-                        host,
-                        port,
-                        track_id,
-                        staging_clone,
-                        final_clone,
-                        key,
-                        None,
-                        None,
-                        single_key,
-                        false,
-                    )
-                })
-                .await
-                .map_err(|e| ApiError::Invalid(format!("decrypt task panicked: {e}")))?
-                .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
+                if let Some(native) = ctx.native.clone() {
+                    // Native macOS path: one HTTP call yields the verified
+                    // AES-128-CBC (key, iv), then decrypt/mux locally in-process.
+                    let aes = native.key(&media_id, &key).await?;
+                    let key_hex = native_lite::hex(&aes.key);
+                    let iv_hex = native_lite::hex(&aes.iv);
+                    tokio::task::spawn_blocking(move || {
+                        amdl_mux::decrypt_and_mux_native_key(
+                            key_hex,
+                            iv_hex,
+                            staging_clone,
+                            final_clone,
+                            single_key,
+                            false,
+                        )
+                    })
+                    .await
+                    .map_err(|e| ApiError::Invalid(format!("decrypt task panicked: {e}")))?
+                    .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
+                } else {
+                    let wrapper = ctx.wrapper.as_ref().expect("wrapper checked above");
+                    let host = wrapper.decrypt_host.clone();
+                    let port = wrapper.decrypt_port;
+                    let track_id = media_id.clone();
+                    tokio::task::spawn_blocking(move || {
+                        amdl_mux::decrypt_and_mux_wrapper(
+                            host,
+                            port,
+                            track_id,
+                            staging_clone,
+                            final_clone,
+                            key,
+                            None,
+                            None,
+                            single_key,
+                            false,
+                        )
+                    })
+                    .await
+                    .map_err(|e| ApiError::Invalid(format!("decrypt task panicked: {e}")))?
+                    .map_err(|e| ApiError::Invalid(format!("decrypt/mux failed: {e}")))?;
+                }
             }
         }
         let _ = tokio::fs::remove_file(&staging).await;
@@ -1016,7 +1041,7 @@ mod tests {
         let cdm = crate::widevine_cdm::WvdCdm::from_wvd_file(&wvd).expect("load wvd");
         let ctx = DownloadContext {
             cdm: Some(Arc::new(cdm)),
-            wrapper: None,
+            ..Default::default()
         };
         let search = api.get_search_results("Jay Chou", 1).await.expect("search");
         let song_id = search["results"]["songs"]["data"][0]["id"]

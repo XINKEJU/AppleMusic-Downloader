@@ -99,6 +99,60 @@ pub fn wrapper_config_from(doc: &Value) -> WrapperConfig {
     }
 }
 
+/// Resolved macOS native-lite backend settings.
+///
+/// `native-lite` runs Apple Music's Android arm64 libraries directly inside a
+/// macOS host process (no Docker, Linux VM, QEMU or chroot). It serves the
+/// wrapper-lite HTTP API on loopback, including `/key?format=aes128cbc` which
+/// yields a self-verified AES-128-CBC `(key, iv)` pair for FairPlay streams.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeLiteConfig {
+    pub enabled: bool,
+    pub url: String,
+}
+
+impl NativeLiteConfig {
+    pub fn is_ready(&self) -> bool {
+        self.enabled && !self.url.trim().is_empty()
+    }
+}
+
+pub fn native_lite_config() -> NativeLiteConfig {
+    native_lite_config_from(&load())
+}
+
+pub fn native_lite_config_from(doc: &Value) -> NativeLiteConfig {
+    fn clean(value: Option<&str>) -> Option<String> {
+        value
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+    fn setting(doc: &Value, key: &str) -> Option<String> {
+        clean(
+            doc.get(key)
+                .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_number().map(|n| n.to_string())))
+                .as_deref(),
+        )
+    }
+    fn env(key: &str) -> Option<String> {
+        clean(std::env::var(key).ok().as_deref())
+    }
+
+    let enabled = doc
+        .get("native_lite_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            env("AMDL_NATIVE_LITE_ENABLED")
+                .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+                .unwrap_or(true)
+        });
+    let url = setting(doc, "native_lite_url")
+        .or_else(|| env("AMDL_NATIVE_LITE_URL"))
+        .unwrap_or_else(|| "http://127.0.0.1:12340".to_string());
+    NativeLiteConfig { enabled, url }
+}
+
 pub fn save_to(path: &Path, patch: &Value) -> Result<Value, SettingsError> {
     let mut existing = load_from(path);
     if let (Some(target), Some(source)) = (existing.as_object_mut(), patch.as_object()) {
@@ -198,5 +252,22 @@ mod tests {
         let cfg = wrapper_config_from(&json!({"wrapper_decrypt_port": "not-a-port"}));
         assert_eq!(cfg.decrypt_host, "127.0.0.1");
         assert_eq!(cfg.decrypt_port, 10020);
+    }
+
+    #[test]
+    fn native_lite_config_defaults_and_overrides() {
+        let guard = EnvGuard(
+            "AMDL_NATIVE_LITE_URL",
+            std::env::var_os("AMDL_NATIVE_LITE_URL"),
+        );
+        std::env::set_var("AMDL_NATIVE_LITE_URL", "http://127.0.0.1:19999");
+        let cfg = native_lite_config_from(&json!({}));
+        assert!(cfg.is_ready());
+        assert_eq!(cfg.url, "http://127.0.0.1:19999");
+        let cfg = native_lite_config_from(&json!({"native_lite_url": "http://127.0.0.1:12345"}));
+        assert_eq!(cfg.url, "http://127.0.0.1:12345");
+        let cfg = native_lite_config_from(&json!({"native_lite_enabled": false}));
+        assert!(!cfg.is_ready());
+        drop(guard);
     }
 }

@@ -20,6 +20,7 @@ use crate::download::{
 use crate::enums::{MusicVideoCodec, SongCodec};
 use crate::error::ApiError;
 use crate::interface::WidevineCdm;
+use crate::native_lite::NativeLiteClient;
 use crate::options::DownloadOptions;
 use crate::paths;
 use crate::playlist;
@@ -191,7 +192,8 @@ fn is_format_unavailable(err: &ApiError) -> bool {
         // Dual-key (FairPlay) and corrupt-decrypt failures must also fall
         // through the codec chain instead of leaving an unplayable file.
         ApiError::Invalid(msg)
-            if msg.contains("requires wrapper-v2")
+            if msg.contains("requires native-lite")
+                || msg.contains("requires wrapper-v2")
                 || msg.contains("failed decode validation")
                 || msg.contains("EC-3 decrypt verification failed") =>
         {
@@ -199,6 +201,19 @@ fn is_format_unavailable(err: &ApiError) -> bool {
         }
         _ => false,
     }
+}
+
+/// macOS native-lite backend for FairPlay-licensed (dual-key) HLS streams.
+/// Preferred over wrapper-v2 when running: gives a verified AES-128-CBC
+/// `(key, iv)` from the macOS host process, with no Docker or Linux VM.
+async fn native_lite_from_settings() -> Option<Arc<NativeLiteClient>> {
+    let cfg = settings::native_lite_config();
+    if !cfg.is_ready() {
+        return None;
+    }
+    NativeLiteClient::connect(&cfg.url)
+        .await
+        .map(Arc::new)
 }
 
 /// Optional wrapper-v2 service for FairPlay-licensed (dual-key) HLS streams.
@@ -258,8 +273,11 @@ async fn download_track_with_retry(
             Ok(song) => return Ok(Some(song)),
             Err(err) => {
                 if codec_index + 1 < candidates.len() && is_format_unavailable(&err) {
-                    let reason = if err.to_string().contains("wrapper-v2") {
-                        "requires wrapper-v2 for FairPlay dual-key content".to_string()
+                    let reason = if err.to_string().contains("native-lite")
+                        || err.to_string().contains("wrapper-v2")
+                    {
+                        "requires native-lite (macOS) or wrapper-v2 for FairPlay dual-key content"
+                            .to_string()
                     } else if err.to_string().contains("decode validation") {
                         "decrypted audio failed integrity check".to_string()
                     } else {
@@ -347,10 +365,19 @@ impl DownloadExecutor for NativeExecutor {
                 Some(Arc::new(cdm) as Arc<WvdCdm>)
             }
         };
-        let wrapper = wrapper_from_settings().await;
-        if wrapper.is_some() {
-            reporter.log("wrapper-v2 configured: FairPlay dual-key streams enabled");
+        let native = native_lite_from_settings().await;
+        if native.is_some() {
+            reporter.log("macOS native-lite ready: FairPlay dual-key streams enabled natively");
         }
+        let wrapper = if native.is_none() {
+            let w = wrapper_from_settings().await;
+            if w.is_some() {
+                reporter.log("wrapper-v2 configured: FairPlay dual-key streams enabled");
+            }
+            w
+        } else {
+            None
+        };
         let options = Arc::new(options);
 
         let mut downloaded = 0usize;
@@ -413,6 +440,7 @@ impl DownloadExecutor for NativeExecutor {
                     let api = Arc::clone(&api);
                     let cdm = cdm.clone();
                     let wrapper = wrapper.clone();
+                    let native = native.clone();
                     let options = Arc::clone(&options);
                     let reporter = reporter.clone();
                     let batch_done = Arc::clone(&batch_done);
@@ -427,6 +455,7 @@ impl DownloadExecutor for NativeExecutor {
                         let ctx = DownloadContext {
                             cdm: cdm.as_ref().map(|c| c.clone() as Arc<dyn WidevineCdm>),
                             wrapper: wrapper.clone(),
+                            native: native.clone(),
                         };
                         let title = track.title();
                         reporter.log(format!(
@@ -601,6 +630,9 @@ mod tests {
     fn dual_key_and_decode_failures_trigger_codec_fallback() {
         assert!(is_format_unavailable(&ApiError::Invalid(
             "format requires wrapper-v2 for FairPlay content key (dual-key stream)".into()
+        )));
+        assert!(is_format_unavailable(&ApiError::Invalid(
+            "format requires native-lite or wrapper-v2 for FairPlay content key (dual-key stream)".into()
         )));
         assert!(is_format_unavailable(&ApiError::Invalid(
             "downloaded audio failed decode validation: error decoding audio block".into()

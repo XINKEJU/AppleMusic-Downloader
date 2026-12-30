@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { apiUrl, pickNativePath } from "../service";
 import { useI18n } from "../i18n";
-import type { DependencyCheckItem, DependencyCheckResponse, WrapperStatus } from "../service";
+import type { DependencyCheckItem, DependencyCheckResponse, NativeStatus, WrapperStatus } from "../service";
 import { useAppStore } from "../appStore";
 import { useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
@@ -23,7 +23,37 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DepDownloadStatus>>({});
   const [wrapperStatus, setWrapperStatus] = useState<WrapperStatus | null>(null);
   const [wrapperTesting, setWrapperTesting] = useState(false);
+  const [nativeStatus, setNativeStatus] = useState<NativeStatus | null>(null);
+  const [nativeTesting, setNativeTesting] = useState(false);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const refreshNativeStatus = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl("/api/native/status"));
+      if (res.ok) setNativeStatus((await res.json()) as NativeStatus);
+    } catch {
+      /* keep previous status */
+    }
+  }, []);
+
+  const testNative = useCallback(async () => {
+    setNativeTesting(true);
+    try {
+      const res = await fetch(apiUrl("/api/native/test"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          native_lite_enabled: form.native_lite_enabled ?? true,
+          native_lite_url: form.native_lite_url || "http://127.0.0.1:12340",
+        }),
+      });
+      if (res.ok) setNativeStatus((await res.json()) as NativeStatus);
+    } catch {
+      /* keep previous status */
+    } finally {
+      setNativeTesting(false);
+    }
+  }, [form.native_lite_enabled, form.native_lite_url]);
 
   const refreshWrapperStatus = useCallback(async () => {
     try {
@@ -36,7 +66,8 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
 
   useEffect(() => {
     void refreshWrapperStatus();
-  }, [refreshWrapperStatus]);
+    void refreshNativeStatus();
+  }, [refreshWrapperStatus, refreshNativeStatus]);
 
   const testWrapper = useCallback(async () => {
     setWrapperTesting(true);
@@ -63,6 +94,9 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
     wrapperStatus?.reachable &&
     wrapperStatus?.api_compatible &&
     (wrapperStatus?.auth_state === "authenticated" || wrapperStatus?.auth_state === "logged_in");
+  const nativeReady =
+    nativeStatus?.reachable && nativeStatus?.authenticated && nativeStatus?.key_capable;
+  const atmosReady = nativeReady || wrapperReady;
 
   // ── auto-check deps & poll only while downloads are active ──
   useEffect(() => {
@@ -221,25 +255,30 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               <option value="aac-web">AAC (web)</option>
               <option value="aac-he-web">AAC-HE (web)</option>
               <option value="atmos">
-                {locale === "zh" ? "Dolby Atmos（需 wrapper-v2）" : "Dolby Atmos (requires wrapper-v2)"}
+                {locale === "zh" ? "Dolby Atmos 原版（macOS 原生）" : "Dolby Atmos Lossless (macOS native)"}
               </option>
             </select>
             {form.codec_song === "atmos" && (
               <div className="mt-1 flex flex-wrap items-center gap-2 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
                 <span>
                   {locale === "zh"
-                    ? "Atmos 为双密钥流，完整解密需 wrapper-v2；未就绪时自动回退 AAC (web)。"
-                    : "Atmos is a dual-key stream: full decryption needs wrapper-v2; otherwise falls back to AAC (web)."}
+                    ? "Atmos 为双密钥流：优先 macOS 原生解密，未就绪时尝试 wrapper-v2，否则自动回退 AAC (web)。"
+                    : "Atmos is a dual-key stream: prefers macOS native decryption, then wrapper-v2, otherwise falls back to AAC (web)."}
                 </span>
                 <span
-                  style={{ color: wrapperReady ? "var(--success)" : "var(--danger)" }}
+                  style={{ color: atmosReady ? "var(--success)" : "var(--danger)" }}
                 >
-                  {wrapperReady
-                    ? (locale === "zh" ? "● wrapper 已就绪" : "● wrapper ready")
-                    : (locale === "zh" ? "● wrapper 未就绪" : "● wrapper not ready")}
+                  {atmosReady
+                    ? (locale === "zh" ? "● Atmos 已就绪" : "● Atmos ready")
+                    : (locale === "zh" ? "● Atmos 未就绪" : "● Atmos not ready")}
                 </span>
-                <button type="button" className="btn-sm shrink-0" disabled={wrapperTesting} onClick={() => void testWrapper()}>
-                  {wrapperTesting ? "…" : (locale === "zh" ? "检测连接" : "Test")}
+                <button
+                  type="button"
+                  className="btn-sm shrink-0"
+                  disabled={nativeTesting}
+                  onClick={() => { void testNative(); }}
+                >
+                  {nativeTesting ? "…" : (locale === "zh" ? "检测" : "Test")}
                 </button>
               </div>
             )}
@@ -289,8 +328,65 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
           </Row>
         </Section>
 
-        {/* ══════ Dolby Atmos / wrapper-v2 ══════ */}
-        <Section title={locale === "zh" ? "Dolby Atmos 原版 · Wrapper v2" : "Dolby Atmos · Wrapper v2"}>
+        {/* ══════ Dolby Atmos / macOS native-lite ══════ */}
+        <Section title={locale === "zh" ? "Dolby Atmos 原版 · macOS 原生" : "Dolby Atmos Lossless · macOS Native"}>
+          <ToggleRow
+            label={locale === "zh" ? "启用 macOS 原生解密" : "Enable macOS native decryption"}
+            checked={form.native_lite_enabled ?? true}
+            onChange={(v) => set("native_lite_enabled", v)}
+          />
+          <Row label={locale === "zh" ? "原生服务地址" : "Native service URL"}>
+            <input
+              className="input w-full"
+              type="text"
+              value={form.native_lite_url ?? "http://127.0.0.1:12340"}
+              placeholder="http://127.0.0.1:12340"
+              onChange={(e) => set("native_lite_url", e.target.value)}
+            />
+          </Row>
+          <div className="settings-row" style={{ alignItems: "flex-start" }}>
+            <span className="settings-label">{locale === "zh" ? "连接状态" : "Status"}</span>
+            <div className="settings-control flex flex-col gap-1.5">
+              <div className="flex items-center gap-2">
+                <button type="button" className="btn-sm shrink-0" disabled={nativeTesting} onClick={() => void testNative()}>
+                  {nativeTesting ? "…" : (locale === "zh" ? "检测连接" : "Test connection")}
+                </button>
+                <span
+                  className="text-[12px]"
+                  style={{
+                    color: nativeReady
+                      ? "var(--success)"
+                      : nativeStatus?.reachable
+                        ? "var(--warning, var(--text-dim))"
+                        : "var(--text-muted)",
+                  }}
+                >
+                  {nativeStatus
+                    ? nativeReady
+                      ? (locale === "zh" ? "✓ 已就绪" : "✓ Ready")
+                      : nativeStatus.reachable
+                        ? (locale === "zh" ? "◐ 待登录" : "◐ Sign in needed")
+                        : (locale === "zh" ? "✗ 未连接" : "✗ Offline")
+                    : (locale === "zh" ? "尚未检测" : "Not checked")}
+                </span>
+              </div>
+              {nativeStatus && (
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {nativeStatus.message}
+                  {nativeStatus.apple_id && ` · ${nativeStatus.apple_id}`}
+                </div>
+              )}
+              <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                {locale === "zh"
+                  ? "无需 Docker 或 Linux 虚拟机：在项目根目录运行 bash scripts/setup-atmos-native.sh 安装并登录一次，即可下载 Atmos 原版（本机硬件 AES 解密）。"
+                  : "No Docker or Linux VM: run bash scripts/setup-atmos-native.sh once to install and sign in, then download lossless Atmos (decrypted locally with hardware AES)."}
+              </div>
+            </div>
+          </div>
+        </Section>
+
+        {/* ══════ Dolby Atmos / wrapper-v2 fallback ══════ */}
+        <Section title={locale === "zh" ? "备选 · Wrapper v2（Docker / 远程 Linux）" : "Fallback · Wrapper v2 (Docker / remote Linux)"}>
           <ToggleRow
             label={locale === "zh" ? "启用 Wrapper v2" : "Enable Wrapper v2"}
             checked={form.wrapper_enabled ?? true}
