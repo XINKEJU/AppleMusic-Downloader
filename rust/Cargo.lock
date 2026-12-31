@@ -82,6 +82,7 @@ dependencies = [
  "block2",
  "cookie",
  "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "objc2-media-player",
  "reqwest 0.12.28",

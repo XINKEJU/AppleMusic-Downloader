@@ -201,6 +201,25 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .hidden_title(true);
             }
             let window = builder.build()?;
+            // Kill macOS WKWebView's whole-window rubber-band bounce so
+            // scrolling a non-scrollable page (or past a panel's edge) behaves
+            // like a native app instead of an elastic web view.
+            macos_integration::disable_window_scroll_elasticity(&window);
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    let _ = handle.run_on_main_thread({
+                        let handle = handle.clone();
+                        move || {
+                            if let Some(win) = handle.get_webview_window("main") {
+                                macos_integration::disable_window_scroll_elasticity(&win);
+                            }
+                        }
+                    });
+                });
+            }
             // Finder → app drag-and-drop: import audio files/folders directly.
             let handle_for_drop = app.handle().clone();
             window.on_window_event(move |event| {

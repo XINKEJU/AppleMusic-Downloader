@@ -167,6 +167,19 @@
 html,
 body {
   height: 100%;
+  /* The app shell owns all scrolling. Never let a wheel gesture scroll or
+     rubber-band the root document (especially inside macOS WKWebView). */
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* A scrollable panel may scroll itself, but its momentum must not chain to
+   the window or another panel — that bounce is what makes a desktop app feel
+   like a web page. */
+*,
+*::before,
+*::after {
+  overscroll-behavior: contain;
 }
 
 html {

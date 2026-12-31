@@ -143,6 +143,48 @@ pub fn setup_tray(_app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Disable AppKit rubber-band scrolling on the WKWebView's backing NSScrollView.
+///
+/// macOS wraps the whole webview document in an NSScrollView whose elasticity
+/// defaults to `.automatic`. Even on a page with nothing to scroll, a trackpad
+/// gesture still bounces the entire window content, which makes the desktop
+/// app feel like a web page. Turning elasticity off at the AppKit boundary
+/// removes that whole-window bounce while leaving DOM scroll containers and
+/// their custom scrollbars fully functional.
+#[cfg(target_os = "macos")]
+pub fn disable_window_scroll_elasticity(window: &tauri::WebviewWindow) {
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{NSScrollElasticity, NSScrollView, NSView, NSWindow};
+
+    fn apply_to_subviews(view: &NSView, depth: usize) {
+        if depth > 16 {
+            return;
+        }
+        for child in view.subviews().iter() {
+            let child: &NSView = &child;
+            // NSView is an Objective-C object; reinterpret it as AnyObject so
+            // `downcast_ref` can check its dynamic class safely.
+            let obj: &AnyObject = unsafe { &*(child as *const NSView as *const AnyObject) };
+            if let Some(scroll) = obj.downcast_ref::<NSScrollView>() {
+                scroll.setVerticalScrollElasticity(NSScrollElasticity::None);
+                scroll.setHorizontalScrollElasticity(NSScrollElasticity::None);
+            }
+            apply_to_subviews(child, depth + 1);
+        }
+    }
+
+    let Ok(ptr) = window.ns_window() else {
+        return;
+    };
+    let ns_window: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
+    if let Some(content) = ns_window.contentView() {
+        apply_to_subviews(&content, 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn disable_window_scroll_elasticity(_window: &tauri::WebviewWindow) {}
+
 /// Refresh the tray's "Now Playing" label; only rebuilds the menu when it
 /// actually changes so playback progress updates stay cheap.
 pub fn refresh_tray_title(app: &AppHandle, title: &str, artist: &str, playing: bool) {
