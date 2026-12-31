@@ -80,7 +80,7 @@ pub fn wrapper_config_from(doc: &Value) -> WrapperConfig {
         .unwrap_or_else(|| {
             env("AMDL_WRAPPER_ENABLED")
                 .map(|v| !matches!(v.to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
-                .unwrap_or(true)
+                .unwrap_or(false)
         });
     let url = setting(doc, "wrapper_url").or_else(|| env("AMDL_WRAPPER_URL"));
     let decrypt_host = setting(doc, "wrapper_decrypt_host")
@@ -221,6 +221,7 @@ mod tests {
         );
         std::env::set_var("AMDL_WRAPPER_URL", "http://127.0.0.1:9999");
         let cfg = wrapper_config_from(&json!({
+            "wrapper_enabled": true,
             "wrapper_url": "http://127.0.0.1:8080",
             "wrapper_decrypt_host": "192.168.1.9",
             "wrapper_decrypt_port": "11020"
@@ -234,11 +235,12 @@ mod tests {
 
     #[test]
     fn wrapper_config_falls_back_to_env() {
-        let guard = EnvGuard(
-            "AMDL_WRAPPER_URL",
-            std::env::var_os("AMDL_WRAPPER_URL"),
+        let guard = (
+            EnvGuard("AMDL_WRAPPER_URL", std::env::var_os("AMDL_WRAPPER_URL")),
+            EnvGuard("AMDL_WRAPPER_ENABLED", std::env::var_os("AMDL_WRAPPER_ENABLED")),
         );
         std::env::set_var("AMDL_WRAPPER_URL", "http://127.0.0.1:10080");
+        std::env::set_var("AMDL_WRAPPER_ENABLED", "1");
         let cfg = wrapper_config_from(&json!({}));
         assert_eq!(cfg.url.as_deref(), Some("http://127.0.0.1:10080"));
         assert!(cfg.is_ready());
@@ -247,9 +249,16 @@ mod tests {
 
     #[test]
     fn wrapper_config_disabled_and_defaults() {
+        // Bundled native engine is the default; wrapper-v2 is opt-in only.
+        let cfg = wrapper_config_from(&json!({}));
+        assert!(!cfg.is_ready());
         let cfg = wrapper_config_from(&json!({"wrapper_enabled": false}));
         assert!(!cfg.is_ready());
-        let cfg = wrapper_config_from(&json!({"wrapper_decrypt_port": "not-a-port"}));
+        let cfg = wrapper_config_from(&json!({
+            "wrapper_enabled": true,
+            "wrapper_url": "http://127.0.0.1:8080",
+            "wrapper_decrypt_port": "not-a-port"
+        }));
         assert_eq!(cfg.decrypt_host, "127.0.0.1");
         assert_eq!(cfg.decrypt_port, 10020);
     }

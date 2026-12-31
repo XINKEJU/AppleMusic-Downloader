@@ -112,10 +112,10 @@ fn is_enhanced_master(playlist: &m3u8::M3u8) -> bool {
 }
 
 /// Pick the highest-bandwidth variant whose `audio` matches `codec`.
-fn pick_enhanced_variant<'a>(
-    playlist: &'a m3u8::M3u8,
+fn pick_enhanced_variant(
+    playlist: &m3u8::M3u8,
     codec: SongCodec,
-) -> Option<&'a m3u8::Variant> {
+) -> Option<&m3u8::Variant> {
     let pattern = song_codec_regex(codec)?;
     let full = Regex::new(&format!("^(?:{pattern})$")).ok()?;
     playlist
@@ -127,10 +127,10 @@ fn pick_enhanced_variant<'a>(
 
 /// Pick the highest-bandwidth variant whose `codecs` matches a non-enhanced
 /// codec (`aac` → mp4a.40.2, `aac-he` → mp4a.40.5).
-fn pick_nonenhanced_variant<'a>(
-    playlist: &'a m3u8::M3u8,
+fn pick_nonenhanced_variant(
+    playlist: &m3u8::M3u8,
     codec: SongCodec,
-) -> Option<&'a m3u8::Variant> {
+) -> Option<&m3u8::Variant> {
     let codec_values: &[&str] = match codec {
         SongCodec::Aac => &["mp4a.40.2"],
         SongCodec::AacHe => &["mp4a.40.5"],
@@ -197,7 +197,7 @@ async fn get_m3u8_master_url_from_assets(
             arr.iter()
                 .find_map(|a| a.get("url").and_then(|u| u.as_str()))
         })
-        .map(|u| switch_m3u8_master_url_to_default(u));
+        .map(switch_m3u8_master_url_to_default);
     Ok(url)
 }
 
@@ -421,11 +421,11 @@ fn music_video_fourcc(codec: MusicVideoCodec) -> Option<&'static str> {
 /// Pick the video variant closest to `target_height` (gamdl's sort key:
 /// prefer not exceeding the target, then closest height, then highest
 /// resolution and bandwidth).
-pub fn pick_video_variant<'a>(
-    playlist: &'a m3u8::M3u8,
+pub fn pick_video_variant(
+    playlist: &m3u8::M3u8,
     codec: MusicVideoCodec,
     target_height: u32,
-) -> Option<&'a m3u8::Variant> {
+) -> Option<&m3u8::Variant> {
     let fourcc = music_video_fourcc(codec);
     let mut candidates: Vec<&m3u8::Variant> = playlist
         .variants

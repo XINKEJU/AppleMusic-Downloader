@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { apiUrl, pickNativePath } from "../service";
 import { useI18n } from "../i18n";
-import type { DependencyCheckItem, DependencyCheckResponse, NativeStatus, WrapperStatus } from "../service";
+import type { DependencyCheckItem, DependencyCheckResponse, NativeStatus } from "../service";
 import { useAppStore } from "../appStore";
 import { FOCUS_SETTINGS_EVENT, useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
@@ -24,12 +24,8 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const [deps, setDeps] = useState<DependencyCheckItem[]>([]);
   const [checking, setChecking] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DepDownloadStatus>>({});
-  const [wrapperStatus, setWrapperStatus] = useState<WrapperStatus | null>(null);
-  const [wrapperTesting, setWrapperTesting] = useState(false);
   const [nativeStatus, setNativeStatus] = useState<NativeStatus | null>(null);
   const [nativeTesting, setNativeTesting] = useState(false);
-  const [modeBusy, setModeBusy] = useState(false);
-  const [modeMsg, setModeMsg] = useState("");
   const [nativeAppleId, setNativeAppleId] = useState("");
   const [nativePassword, setNativePassword] = useState("");
   const [native2fa, setNative2fa] = useState("");
@@ -55,12 +51,10 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
       const res = await fetch(apiUrl("/api/native/test"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(nativeStatus?.bundled
-          ? { native_lite_enabled: form.native_lite_enabled ?? true, native_lite_embedded: true }
-          : {
-              native_lite_enabled: form.native_lite_enabled ?? true,
-              native_lite_url: form.native_lite_url || "http://127.0.0.1:12340",
-            }),
+        body: JSON.stringify({
+          native_lite_enabled: form.native_lite_enabled ?? true,
+          native_lite_embedded: true,
+        }),
       });
       if (res.ok) setNativeStatus((await res.json()) as NativeStatus);
     } catch {
@@ -68,7 +62,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
     } finally {
       setNativeTesting(false);
     }
-  }, [form.native_lite_enabled, form.native_lite_url, nativeStatus?.bundled]);
+  }, [form.native_lite_enabled]);
 
   const loginSyncMessage = useCallback((data: { cookie_sync?: { ok?: boolean; error?: string | null } }, okZh: string, okEn: string) => {
     const sync = data.cookie_sync;
@@ -170,19 +164,9 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
     }
   }, [locale, refreshSettings]);
 
-  const refreshWrapperStatus = useCallback(async () => {
-    try {
-      const res = await fetch(apiUrl("/api/wrapper/status"));
-      if (res.ok) setWrapperStatus((await res.json()) as WrapperStatus);
-    } catch {
-      /* keep previous status */
-    }
-  }, []);
-
   useEffect(() => {
-    void refreshWrapperStatus();
     void refreshNativeStatus();
-  }, [refreshWrapperStatus, refreshNativeStatus]);
+  }, [refreshNativeStatus]);
 
   // Sidebar account popover can jump straight to the Apple ID sign-in section.
   useEffect(() => {
@@ -199,67 +183,9 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
     return () => window.removeEventListener(FOCUS_SETTINGS_EVENT, onFocus);
   }, []);
 
-  const testWrapper = useCallback(async () => {
-    setWrapperTesting(true);
-    try {
-      const res = await fetch(apiUrl("/api/wrapper/test"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          wrapper_enabled: form.wrapper_enabled ?? true,
-          wrapper_url: form.wrapper_url ?? "",
-          wrapper_decrypt_host: form.wrapper_decrypt_host || "127.0.0.1",
-          wrapper_decrypt_port: Number(form.wrapper_decrypt_port) || 10020,
-        }),
-      });
-      if (res.ok) setWrapperStatus((await res.json()) as WrapperStatus);
-    } catch {
-      /* keep previous status */
-    } finally {
-      setWrapperTesting(false);
-    }
-  }, [form.wrapper_enabled, form.wrapper_url, form.wrapper_decrypt_host, form.wrapper_decrypt_port]);
-
-  const bundledMode = nativeStatus?.bundled ?? (form.native_lite_embedded !== false);
-  const remoteNativeUrl = (form.native_lite_url || "").trim();
-  const isLoopbackNative = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/i.test(remoteNativeUrl);
-  const remoteUrlConfigured =
-    Boolean((form.wrapper_url || "").trim()) || Boolean(remoteNativeUrl && !isLoopbackNative);
-
-  const switchAtmosMode = useCallback(async (target: "bundled" | "remote") => {
-    setModeBusy(true);
-    setModeMsg("");
-    try {
-      const res = await fetch(apiUrl("/api/native/mode"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: target,
-          remote_url: remoteNativeUrl && !isLoopbackNative ? remoteNativeUrl : undefined,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || (locale === "zh" ? "切换失败" : "Switch failed"));
-      await refreshSettings();
-      if (data.status) setNativeStatus(data.status as NativeStatus);
-      await refreshWrapperStatus();
-      setModeMsg(target === "bundled"
-        ? (locale === "zh" ? "✓ 已切换到内置原生引擎" : "✓ Switched to the bundled native engine")
-        : (locale === "zh" ? "✓ 已切换到远程服务" : "✓ Switched to the remote service"));
-    } catch (err) {
-      setModeMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setModeBusy(false);
-    }
-  }, [remoteNativeUrl, isLoopbackNative, locale, refreshSettings, refreshWrapperStatus]);
-
-  const wrapperReady =
-    wrapperStatus?.reachable &&
-    wrapperStatus?.api_compatible &&
-    (wrapperStatus?.auth_state === "authenticated" || wrapperStatus?.auth_state === "logged_in");
   const nativeReady =
     nativeStatus?.reachable && nativeStatus?.authenticated && nativeStatus?.key_capable;
-  const atmosReady = nativeReady || wrapperReady;
+  const atmosReady = nativeReady;
 
   // ── auto-check deps & poll only while downloads are active ──
   useEffect(() => {
@@ -550,66 +476,12 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
         {/* ══════ Apple ID & Atmos ══════ */}
         {tab === "account" && (
           <>
-            <Section anchor="account" title={locale === "zh" ? "Dolby Atmos 原版 · macOS 原生" : "Dolby Atmos Lossless · macOS Native"}>
-              <div className="settings-row" style={{ alignItems: "flex-start" }}>
-                <span className="settings-label">{locale === "zh" ? "一键切换" : "One-click switch"}</span>
-                <div className="settings-control flex flex-col gap-2" style={{ flex: "1 1 auto", width: "auto" }}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={bundledMode ? "badge-success" : "badge-accent"}
-                      style={{ padding: "4px 10px", fontSize: 12 }}
-                    >
-                      {bundledMode
-                        ? (locale === "zh" ? "● 当前：内置原生" : "● Current: Bundled native")
-                        : (locale === "zh" ? "● 当前：远程服务" : "● Current: Remote service")}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn-sm is-primary shrink-0"
-                      disabled={modeBusy}
-                      onClick={() => void switchAtmosMode(bundledMode ? "remote" : "bundled")}
-                    >
-                      {modeBusy
-                        ? "…"
-                        : bundledMode
-                          ? (locale === "zh" ? "⇄ 切换到远程服务" : "⇄ Switch to remote")
-                          : (locale === "zh" ? "⇄ 切换到内置原生" : "⇄ Switch to bundled")}
-                    </button>
-                  </div>
-                  <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    {bundledMode
-                      ? (locale === "zh"
-                          ? "内置：使用应用自带的 macOS 原生引擎，登录 Apple ID 后即可下载 Atmos 原版；切换会停用远程 Wrapper。"
-                          : "Bundled: uses the macOS native engine shipped with the app; sign in with Apple ID for Atmos. Remote Wrapper is disabled.")
-                      : (locale === "zh"
-                          ? `远程：使用外部 native-lite 或 Docker / Linux 上的 Wrapper v2；${remoteUrlConfigured ? "已保留远程地址" : "请在下方填写「原生服务地址」或「Wrapper 地址」"}。`
-                          : `Remote: external native-lite or Wrapper v2 on Docker / Linux; ${remoteUrlConfigured ? "remote URL retained" : "enter a remote native or wrapper URL below"}.`)}
-                  </div>
-                  {modeMsg && (
-                    <div className="text-[11.5px]" style={{ color: "var(--text-dim)" }}>
-                      {modeMsg}
-                    </div>
-                  )}
-                </div>
-              </div>
-
+            <Section anchor="account" title={locale === "zh" ? "Dolby Atmos 原版 · 内置引擎" : "Dolby Atmos Lossless · Built-in Engine"}>
               <ToggleRow
-                label={locale === "zh" ? "启用 macOS 原生解密" : "Enable macOS native decryption"}
+                label={locale === "zh" ? "启用内置 macOS 原生解密" : "Enable built-in macOS native decryption"}
                 checked={form.native_lite_enabled ?? true}
                 onChange={(v) => set("native_lite_enabled", v)}
               />
-
-              {!bundledMode && (
-                <Row label={locale === "zh" ? "原生服务地址" : "Native service URL"}>
-                  <input
-                    className="input w-full"
-                    type="text"
-                    value={form.native_lite_url ?? "http://127.0.0.1:12340"}
-                    placeholder="http://127.0.0.1:12340"
-                    onChange={(e) => set("native_lite_url", e.target.value)}
-                  />
-                </Row>
-              )}
 
               <div className="settings-row" style={{ alignItems: "flex-start" }}>
                 <span className="settings-label">{locale === "zh" ? "连接状态" : "Status"}</span>
@@ -646,195 +518,110 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                 </div>
               </div>
 
-              {bundledMode && (
-                <div className="settings-row" style={{ alignItems: "flex-start" }}>
-                  <span className="settings-label">{locale === "zh" ? "Apple ID 登录" : "Apple ID sign-in"}</span>
-                  <div className="settings-control flex flex-col gap-2" style={{ flex: "1 1 auto", width: "auto" }}>
-                    {nativeStatus?.authenticated ? (
-                      <div className="flex items-center gap-2">
-                        <span className="text-[12px]" style={{ color: "var(--success)" }}>
-                          ✓ {nativeStatus.apple_id || (locale === "zh" ? "已登录" : "Signed in")}
-                        </span>
-                        <button
-                          type="button"
-                          className="btn-sm"
-                          disabled={nativeAuthBusy}
-                          onClick={() => void logoutNative()}
-                        >
-                          {locale === "zh" ? "退出登录" : "Sign out"}
-                        </button>
-                      </div>
-                    ) : native2faPending ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          className="input w-40"
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={native2fa}
-                          placeholder={locale === "zh" ? "6 位验证码" : "6-digit code"}
-                          onChange={(e) => setNative2fa(e.target.value)}
-                        />
-                        <button
-                          type="button"
-                          className="btn-sm"
-                          disabled={nativeAuthBusy || native2fa.length !== 6}
-                          onClick={() => void verifyNative2fa()}
-                        >
-                          {nativeAuthBusy ? "…" : (locale === "zh" ? "验证并启动" : "Verify & start")}
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          className="input w-52"
-                          type="text"
-                          autoComplete="username"
-                          value={nativeAppleId}
-                          placeholder="Apple ID"
-                          onChange={(e) => setNativeAppleId(e.target.value)}
-                        />
-                        <input
-                          className="input w-48"
-                          type="password"
-                          autoComplete="current-password"
-                          value={nativePassword}
-                          placeholder={locale === "zh" ? "密码" : "Password"}
-                          onChange={(e) => setNativePassword(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && nativeAppleId.trim() && nativePassword) void loginNative();
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="btn-sm"
-                          disabled={nativeAuthBusy || !nativeAppleId.trim() || !nativePassword}
-                          onClick={() => void loginNative()}
-                        >
-                          {nativeAuthBusy ? "…" : (locale === "zh" ? "登录并启动" : "Sign in & start")}
-                        </button>
-                      </div>
-                    )}
-                    {nativeAuthMsg && (
-                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                        {nativeAuthMsg}
-                      </div>
-                    )}
-                    {nativeStatus?.authenticated && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          className="btn-sm"
-                          disabled={syncingSession}
-                          onClick={() => void syncSession()}
-                        >
-                          {syncingSession ? "…" : (locale === "zh" ? "↻ 重新同步登录态" : "↻ Re-sync session")}
-                        </button>
-                        {form.cookies_source === "native" && (
-                          <span className="text-[11.5px]" style={{ color: "var(--success)" }}>
-                            {locale === "zh" ? "已同步到主程序" : "Shared with app"}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    {syncMsg && (
-                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                        {syncMsg}
-                      </div>
-                    )}
-                    <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                      {locale === "zh"
-                        ? "凭据仅发送给本机内置引擎，不写入配置文件；登录成功后自动分享 media-user-token 给播放器与下载，无需再从浏览器导出导入 cookies。"
-                        : "Credentials go only to the local bundled engine and are never written to settings. On sign-in the media-user-token is shared with the player automatically — no browser cookie export/import needed."}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </Section>
-
-            <details className="settings-section">
-              <summary className="settings-advanced-summary">
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="9 6 15 12 9 18" />
-                </svg>
-                {locale === "zh" ? "备选 · Wrapper v2（Docker / 远程 Linux）" : "Fallback · Wrapper v2 (Docker / remote Linux)"}
-              </summary>
-              <div className="settings-card animate-fade-in-up" style={{ animationDuration: "0.25s" }}>
-                <ToggleRow
-                  label={locale === "zh" ? "启用 Wrapper v2" : "Enable Wrapper v2"}
-                  checked={form.wrapper_enabled ?? true}
-                  onChange={(v) => set("wrapper_enabled", v)}
-                />
-                <Row label={locale === "zh" ? "Wrapper 地址" : "Wrapper URL"}>
-                  <input
-                    className="input w-full"
-                    type="text"
-                    value={form.wrapper_url ?? ""}
-                    placeholder="http://127.0.0.1:8080"
-                    onChange={(e) => set("wrapper_url", e.target.value)}
-                  />
-                </Row>
-                <Row label={locale === "zh" ? "解密 TCP" : "Decrypt TCP"}>
-                  <div className="flex w-full items-center gap-2">
-                    <input
-                      className="input min-w-0 flex-1"
-                      type="text"
-                      value={form.wrapper_decrypt_host ?? "127.0.0.1"}
-                      placeholder="127.0.0.1"
-                      onChange={(e) => set("wrapper_decrypt_host", e.target.value)}
-                    />
-                    <span style={{ color: "var(--text-muted)" }}>:</span>
-                    <input
-                      className="input w-24 shrink-0"
-                      type="number"
-                      min={1}
-                      max={65535}
-                      value={form.wrapper_decrypt_port ?? 10020}
-                      onChange={(e) => set("wrapper_decrypt_port", Number(e.target.value))}
-                    />
-                  </div>
-                </Row>
-                <div className="settings-row" style={{ alignItems: "flex-start" }}>
-                  <span className="settings-label">{locale === "zh" ? "连接状态" : "Status"}</span>
-                  <div className="settings-control flex flex-col gap-1.5" style={{ flex: "1 1 auto", width: "auto" }}>
+              <div className="settings-row" style={{ alignItems: "flex-start" }}>
+                <span className="settings-label">Apple ID</span>
+                <div className="settings-control flex flex-col gap-2" style={{ flex: "1 1 auto", width: "auto" }}>
+                  {nativeStatus?.authenticated ? (
                     <div className="flex items-center gap-2">
-                      <button type="button" className="btn-sm shrink-0" disabled={wrapperTesting} onClick={() => void testWrapper()}>
-                        {wrapperTesting ? "…" : (locale === "zh" ? "检测连接" : "Test connection")}
-                      </button>
-                      <span
-                        className="text-[12px]"
-                        style={{
-                          color: wrapperReady
-                            ? "var(--success)"
-                            : wrapperStatus?.reachable
-                              ? "var(--warn)"
-                              : "var(--text-muted)",
-                        }}
-                      >
-                        {wrapperStatus
-                          ? wrapperReady
-                            ? (locale === "zh" ? "✓ 已就绪" : "✓ Ready")
-                            : wrapperStatus.reachable
-                              ? (locale === "zh" ? "◐ 已连接" : "◐ Connected")
-                              : (locale === "zh" ? "✗ 未连接" : "✗ Offline")
-                          : (locale === "zh" ? "尚未检测" : "Not checked")}
+                      <span className="text-[12px]" style={{ color: "var(--success)" }}>
+                        ✓ {nativeStatus.apple_id || (locale === "zh" ? "已登录" : "Signed in")}
                       </span>
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={nativeAuthBusy}
+                        onClick={() => void logoutNative()}
+                      >
+                        {locale === "zh" ? "退出登录" : "Sign out"}
+                      </button>
                     </div>
-                    {wrapperStatus && (
-                      <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                        {wrapperStatus.message}
-                        {wrapperStatus.version && ` · v${wrapperStatus.version}`}
-                      </div>
-                    )}
+                  ) : native2faPending ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        className="input w-40"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={native2fa}
+                        placeholder={locale === "zh" ? "6 位验证码" : "6-digit code"}
+                        onChange={(e) => setNative2fa(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={nativeAuthBusy || native2fa.length !== 6}
+                        onClick={() => void verifyNative2fa()}
+                      >
+                        {nativeAuthBusy ? "…" : (locale === "zh" ? "验证并启动" : "Verify & start")}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        className="input w-52"
+                        type="text"
+                        autoComplete="username"
+                        value={nativeAppleId}
+                        placeholder="Apple ID"
+                        onChange={(e) => setNativeAppleId(e.target.value)}
+                      />
+                      <input
+                        className="input w-48"
+                        type="password"
+                        autoComplete="current-password"
+                        value={nativePassword}
+                        placeholder={locale === "zh" ? "密码" : "Password"}
+                        onChange={(e) => setNativePassword(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && nativeAppleId.trim() && nativePassword) void loginNative();
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={nativeAuthBusy || !nativeAppleId.trim() || !nativePassword}
+                        onClick={() => void loginNative()}
+                      >
+                        {nativeAuthBusy ? "…" : (locale === "zh" ? "登录并启动" : "Sign in & start")}
+                      </button>
+                    </div>
+                  )}
+                  {nativeAuthMsg && (
                     <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                      {locale === "zh"
-                        ? "配置会保存在本机，从访达或 Dock 启动软件同样生效；搭建步骤见「安装指南」。"
-                        : "Saved locally and applied even when launched from Finder/Dock; see the install guide for setup steps."}
+                      {nativeAuthMsg}
                     </div>
+                  )}
+                  {nativeStatus?.authenticated && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        disabled={syncingSession}
+                        onClick={() => void syncSession()}
+                      >
+                        {syncingSession ? "…" : (locale === "zh" ? "↻ 重新同步登录态" : "↻ Re-sync session")}
+                      </button>
+                      {form.cookies_source === "native" && (
+                        <span className="text-[11.5px]" style={{ color: "var(--success)" }}>
+                          {locale === "zh" ? "已同步到主程序" : "Shared with app"}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {syncMsg && (
+                    <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                      {syncMsg}
+                    </div>
+                  )}
+                  <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                    {locale === "zh"
+                      ? "凭据仅发送给本机内置引擎，不写入配置文件；登录成功后自动分享 media-user-token 给播放器与下载，无需再从浏览器导出导入 cookies。"
+                      : "Credentials go only to the local bundled engine and are never written to settings. On sign-in the media-user-token is shared with the player automatically — no browser cookie export/import needed."}
                   </div>
                 </div>
               </div>
-            </details>
+            </Section>
+
           </>
         )}
 

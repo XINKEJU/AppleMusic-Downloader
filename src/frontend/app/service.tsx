@@ -176,7 +176,7 @@ export const DEFAULT_FORM: FormState = {
   template_folder_album: "{album_artist}/{album}",
   template_file_single_disc: "{track:02d} {title}",
   max_concurrent_downloads: 2,
-  wrapper_enabled: true,
+  wrapper_enabled: false,
   wrapper_url: "",
   wrapper_decrypt_host: "127.0.0.1",
   wrapper_decrypt_port: 10020,

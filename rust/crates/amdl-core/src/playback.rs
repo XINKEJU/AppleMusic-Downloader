@@ -208,7 +208,7 @@ async fn stage_song_inner(
       is_library: false,
       playlist: None,
     };
-    match download_song_with_retry(&api, &ctx, song_id, &request).await {
+    match download_song_with_retry(api, &ctx, song_id, &request).await {
       Ok(done) => {
         song = Some(done);
         break;

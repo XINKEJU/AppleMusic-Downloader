@@ -154,15 +154,15 @@ export default function HowToInstallDependencies({ onBack }: { onBack: () => voi
             {(locale === "zh"
               ? [
                   "原生解密引擎已内置在 macOS 版应用中，无需安装 Docker、Linux 虚拟机、外部脚本或自备 APK；打开软件即可自动管理。",
-                  "进入「设置 → Dolby Atmos 原版 · macOS 原生」，在 Apple ID 登录栏输入账号与密码；凭据仅发往本机内置引擎，不写入软件配置文件。",
+                  "进入「设置 → Dolby Atmos 原版 · 内置引擎」，在 Apple ID 登录栏输入账号与密码；凭据仅发往本机内置引擎，不写入软件配置文件。",
                   "如提示双重认证，输入 6 位验证码；登录后内置引擎会自动在本机回环地址启动，退出应用时自动关闭。",
-                  "看到「✓ 已就绪」后选择 Atmos 原版即可下载；非 Atmos 歌曲自动回退 AAC (web)。",
+                  "看到「✓ 已就绪」后直接下载即可，软件会自动按 Apple 提供的最高规格选择（含 Atmos 原版）；非 Atmos 歌曲自动回退 ALAC 或 AAC。",
                 ]
               : [
                   "The native decryption engine is bundled inside the macOS app — no Docker, Linux VM, external script, or APK needed. The app manages it automatically.",
-                  "Open Settings → Dolby Atmos Lossless · macOS Native and sign in with your Apple ID; credentials go only to the local bundled engine.",
+                  "Open Settings → Dolby Atmos Lossless · Built-in Engine and sign in with your Apple ID; credentials go only to the local bundled engine.",
                   "Enter the 6-digit 2FA code if prompted. Once signed in, the bundled engine starts on a local loopback port and stops when the app quits.",
-                  "Once Ready is shown, select Atmos and download. Non-Atmos songs fall back to AAC (web).",
+                  "Once Ready is shown, downloads automatically use the highest tier Apple offers (including Atmos), falling back to ALAC or AAC when needed.",
                 ]
             ).map((step, i) => (
               <li key={i} className="install-step">
@@ -171,11 +171,6 @@ export default function HowToInstallDependencies({ onBack }: { onBack: () => voi
               </li>
             ))}
           </ol>
-          <p className="install-dep-desc" style={{ marginTop: 10 }}>
-            {locale === "zh"
-              ? "跨平台备选：若使用 Intel Mac 或远程 Linux 服务器，仍可在下方「备选 · Wrapper v2」中配置 Docker 容器或远程服务。"
-              : "Cross-platform fallback: on Intel Macs or a remote Linux server, configure the Docker/remote wrapper-v2 option below."}
-          </p>
         </section>
       </div>
     </div>

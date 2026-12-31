@@ -584,10 +584,10 @@ fn collect_media_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for path in entries {
         if path.is_dir() {
             collect_media_files(&path, out);
-        } else if matches!(extension_lower(&path).as_str(), "m4a" | "mp4" | "mov" | "m4v") {
-            if !out.contains(&path) {
-                out.push(path);
-            }
+        } else if matches!(extension_lower(&path).as_str(), "m4a" | "mp4" | "mov" | "m4v")
+            && !out.contains(&path)
+        {
+            out.push(path);
         }
     }
 }
