@@ -10,8 +10,6 @@
   "language": "zh-CN",
   "max_concurrent_downloads": 2,
   "mp4box_path": "MP4Box",
-  "native_lite_embedded": false,
-  "native_lite_url": "http://127.0.0.1:12340",
   "nm3u8dlre_path": "N_m3u8DL-RE",
   "no_synced_lyrics": true,
   "output_path": "/Users/cret/Desktop/Compilations",
