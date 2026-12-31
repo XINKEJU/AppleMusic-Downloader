@@ -133,7 +133,7 @@ fn menu_labels(locale: &str) -> MenuLabels {
             toggle_lyrics: "显示 / 隐藏歌词",
             window: "窗口",
             help: "帮助",
-            install_guide: "依赖安装指南",
+            install_guide: "安装依赖",
         }
     } else {
         MenuLabels {

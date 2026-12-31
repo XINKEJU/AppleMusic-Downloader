@@ -140,29 +140,27 @@ export default function HowToInstallDependencies({ onBack }: { onBack: () => voi
         {/* ── Verify hint ── */}
         <div className="install-verify">{t("install.verify")}</div>
 
-        {/* ── Dolby Atmos / macOS native-lite ── */}
+        {/* ── Dolby Atmos ── */}
         <section className="install-dep" style={{ marginTop: 28 }}>
           <h3 className="install-dep-name">
-            {locale === "zh" ? "Dolby Atmos 原版（macOS 原生，无需 Docker）" : "Dolby Atmos Lossless (macOS native, no Docker)"}
+            {locale === "zh" ? "Dolby Atmos 原版" : "Dolby Atmos Lossless"}
           </h3>
           <p className="install-dep-desc">
             {locale === "zh"
-              ? "Atmos 是 FairPlay 双密钥流。macOS 原生服务在 Apple Silicon 上直接加载 Apple Music Android arm64 库，导出经校验的 AES-128-CBC 密钥后由本软件在本机硬件解密；不需要 Docker、Linux 虚拟机或自己准备 APK。仅需你本人登录 Apple ID。"
-              : "Atmos uses FairPlay dual-key streams. The macOS native service loads Apple Music's Android arm64 libraries directly on Apple Silicon, exports a self-verified AES-128-CBC key, and this app decrypts locally with hardware AES — no Docker, Linux VM or APK needed. Only your own Apple ID sign-in is required."}
+              ? "登录 Apple ID 后即可下载 Dolby Atmos 原版，无需额外配置。"
+              : "Sign in with your Apple ID to download Dolby Atmos Lossless — no extra setup required."}
           </p>
           <ol className="install-steps">
             {(locale === "zh"
               ? [
-                  "原生解密引擎已内置在 macOS 版应用中，无需安装 Docker、Linux 虚拟机、外部脚本或自备 APK；打开软件即可自动管理。",
-                  "进入「设置 → Dolby Atmos 原版 · 内置引擎」，在 Apple ID 登录栏输入账号与密码；凭据仅发往本机内置引擎，不写入软件配置文件。",
-                  "如提示双重认证，输入 6 位验证码；登录后内置引擎会自动在本机回环地址启动，退出应用时自动关闭。",
-                  "看到「✓ 已就绪」后直接下载即可，软件会自动按 Apple 提供的最高规格选择（含 Atmos 原版）；非 Atmos 歌曲自动回退 ALAC 或 AAC。",
+                  "打开「设置 → Apple ID · Atmos」。",
+                  "输入 Apple ID 和密码，按提示完成双重认证。",
+                  "状态显示「✓ 已就绪」后即可下载。",
                 ]
               : [
-                  "The native decryption engine is bundled inside the macOS app — no Docker, Linux VM, external script, or APK needed. The app manages it automatically.",
-                  "Open Settings → Dolby Atmos Lossless · Built-in Engine and sign in with your Apple ID; credentials go only to the local bundled engine.",
-                  "Enter the 6-digit 2FA code if prompted. Once signed in, the bundled engine starts on a local loopback port and stops when the app quits.",
-                  "Once Ready is shown, downloads automatically use the highest tier Apple offers (including Atmos), falling back to ALAC or AAC when needed.",
+                  "Open Settings → Apple ID · Atmos.",
+                  "Enter your Apple ID and password, then complete two-factor authentication.",
+                  "When Ready is shown, you can download Dolby Atmos tracks.",
                 ]
             ).map((step, i) => (
               <li key={i} className="install-step">

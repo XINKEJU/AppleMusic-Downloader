@@ -68,12 +68,10 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
     const sync = data.cookie_sync;
     if (sync && sync.ok === false) {
       return locale === "zh"
-        ? `✓ ${okZh}；网页登录态同步失败：${sync.error || "未知错误"}（可点「重新同步登录态」重试）`
-        : `✓ ${okEn}; web session sync failed: ${sync.error || "unknown error"}`;
+        ? `✓ ${okZh}；同步失败：${sync.error || "未知错误"}`
+        : `✓ ${okEn}; sync failed: ${sync.error || "unknown error"}`;
     }
-    return locale === "zh"
-      ? `✓ ${okZh}，已自动同步到播放器与下载，无需浏览器导入 cookies`
-      : `✓ ${okEn}; shared with the player automatically — no browser cookie import needed`;
+    return locale === "zh" ? `✓ ${okZh}` : `✓ ${okEn}`;
   }, [locale]);
 
   const loginNative = useCallback(async () => {
@@ -91,10 +89,10 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
       setNativePassword("");
       if (data.requires_2fa) {
         setNative2faPending(true);
-        setNativeAuthMsg(locale === "zh" ? "请输入 6 位双重认证验证码" : "Enter the 6-digit 2FA code");
+        setNativeAuthMsg(locale === "zh" ? "输入 6 位验证码" : "Enter the 6-digit verification code");
       } else {
         setNative2faPending(false);
-        setNativeAuthMsg(loginSyncMessage(data, "Apple ID 登录成功，内置原生引擎已就绪", "Signed in; bundled native engine is ready"));
+        setNativeAuthMsg(loginSyncMessage(data, "已登录 Apple ID", "Signed in"));
         await refreshNativeStatus();
         await refreshSettings();
       }
@@ -119,7 +117,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
       if (!res.ok) throw new Error(data.detail || data.message || (locale === "zh" ? "验证失败" : "Verification failed"));
       setNative2faPending(false);
       setNative2fa("");
-      setNativeAuthMsg(loginSyncMessage(data, "双重认证通过，内置原生引擎已就绪", "2FA verified; bundled native engine is ready"));
+      setNativeAuthMsg(loginSyncMessage(data, "已登录 Apple ID", "Signed in"));
       await refreshNativeStatus();
       await refreshSettings();
     } catch (err) {
@@ -139,8 +137,8 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
         throw new Error(data.detail || data.error || (locale === "zh" ? "同步失败" : "Sync failed"));
       }
       setSyncMsg(locale === "zh"
-        ? `✓ 已同步登录态（区域 ${data.storefront || "自动"}），播放器与下载共用同一 Apple ID`
-        : `✓ Session synced (region ${data.storefront || "auto"})`);
+        ? `✓ 已同步（${data.storefront || "自动"}）`
+        : `✓ Synced (${data.storefront || "auto"})`);
       await refreshSettings();
     } catch (err) {
       setSyncMsg(err instanceof Error ? err.message : String(err));
@@ -157,7 +155,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
       const res = await fetch(apiUrl("/api/native/logout"), { method: "POST" });
       if (res.ok) setNativeStatus((await res.json()) as NativeStatus);
       setNative2faPending(false);
-      setNativeAuthMsg(locale === "zh" ? "已退出内置原生引擎的 Apple ID 登录" : "Signed out of the bundled native engine");
+      setNativeAuthMsg(locale === "zh" ? "已退出登录" : "Signed out");
       await refreshSettings();
     } finally {
       setNativeAuthBusy(false);
@@ -405,29 +403,29 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
         {tab === "quality" && (
           <>
             <section className="settings-quality-card animate-fade-in-up">
-              <div className="eyebrow mb-2">Apple Music · {locale === "zh" ? "最高音质" : "Highest Quality"}</div>
+              <div className="eyebrow mb-2">{locale === "zh" ? "下载音质" : "Download Quality"}</div>
               <div className="settings-quality-head">
                 <div className="settings-quality-title">
-                  {locale === "zh" ? "自动 · 按 Apple 提供的最高规格下载" : "Auto · Best quality Apple offers"}
+                  {locale === "zh" ? "自动（最高音质）" : "Auto (Highest quality)"}
                 </div>
                 <span className={atmosReady ? "badge-success" : "badge-warn"} style={{ padding: "4px 10px", fontSize: 12 }}>
                   {atmosReady
-                    ? (locale === "zh" ? "● Atmos 已就绪" : "● Atmos ready")
-                    : (locale === "zh" ? "● Atmos 未就绪" : "● Atmos not ready")}
+                    ? (locale === "zh" ? "● Atmos 可用" : "● Atmos available")
+                    : (locale === "zh" ? "● Atmos 不可用" : "● Atmos unavailable")}
                 </span>
               </div>
               <p className="settings-quality-desc">
                 {locale === "zh"
-                  ? "逐首按 Apple 实际提供的最高规格选择：Dolby Atmos 原版 → ALAC 无损 → AAC 256 kbps → HE-AAC。当前档位不可下载或无法解密时自动降级，默认不转码以保留原始音质。"
-                  : "Picks the highest tier Apple actually offers per track: Dolby Atmos → ALAC lossless → 256 kbps AAC → HE-AAC. Steps down automatically when a tier is unavailable or cannot be decrypted, with no lossy transcoding by default."}
+                  ? "优先 Dolby Atmos 原版，其次 ALAC 无损、AAC 256 kbps；不可用时自动选择下一档。"
+                  : "Prefers Dolby Atmos, then ALAC lossless and 256 kbps AAC; steps down when unavailable."}
               </p>
               <div className="mt-3 flex items-center gap-3">
                 <button type="button" className="btn-sm" disabled={nativeTesting} onClick={() => void testNative()}>
-                  {nativeTesting ? "…" : (locale === "zh" ? "检测 Atmos 状态" : "Check Atmos")}
+                  {nativeTesting ? "…" : (locale === "zh" ? "检测连接" : "Check connection")}
                 </button>
                 {!atmosReady && (
                   <button type="button" className="btn-sm is-primary" onClick={() => setTab("account")}>
-                    {locale === "zh" ? "去登录 Apple ID" : "Sign in with Apple ID"}
+                    {locale === "zh" ? "登录 Apple ID" : "Sign in"}
                   </button>
                 )}
               </div>
@@ -436,7 +434,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
             <Section title={locale === "zh" ? "文件格式" : "File Formats"}>
               <Row label={t("settings.audio_format")}>
                 <select className="input" value={form.audio_format} onChange={(e) => set("audio_format", e.target.value)}>
-                  <option value="">{locale === "zh" ? "不转换（保持 Apple 原格式）" : "Keep original"}</option>
+                  <option value="">{locale === "zh" ? "原格式" : "Original"}</option>
                   <option value="mp3">MP3</option>
                   <option value="wav">WAV</option>
                   <option value="m4a">M4A</option>
@@ -445,9 +443,9 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               </Row>
               <Row label={t("settings.lyrics_format")}>
                 <select className="input" value={form.synced_lyrics_format} onChange={(e) => set("synced_lyrics_format", e.target.value)}>
-                  <option value="lrc">LRC ({locale === "zh" ? "标准歌词" : "Standard"})</option>
-                  <option value="ttml">TTML ({locale === "zh" ? "逐字及富文本" : "Word-by-word"})</option>
-                  <option value="srt">SRT ({locale === "zh" ? "字幕格式" : "Subtitles"})</option>
+                  <option value="lrc">LRC ({locale === "zh" ? "标准" : "Standard"})</option>
+                  <option value="ttml">TTML ({locale === "zh" ? "逐字" : "Word-by-word"})</option>
+                  <option value="srt">SRT ({locale === "zh" ? "字幕" : "Subtitles"})</option>
                 </select>
               </Row>
             </Section>
@@ -476,9 +474,9 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
         {/* ══════ Apple ID & Atmos ══════ */}
         {tab === "account" && (
           <>
-            <Section anchor="account" title={locale === "zh" ? "Dolby Atmos 原版 · 内置引擎" : "Dolby Atmos Lossless · Built-in Engine"}>
+            <Section anchor="account" title={locale === "zh" ? "Apple ID 与 Atmos" : "Apple ID & Atmos"}>
               <ToggleRow
-                label={locale === "zh" ? "启用内置 macOS 原生解密" : "Enable built-in macOS native decryption"}
+                label={locale === "zh" ? "Dolby Atmos 解密" : "Dolby Atmos decryption"}
                 checked={form.native_lite_enabled ?? true}
                 onChange={(v) => set("native_lite_enabled", v)}
               />
@@ -552,7 +550,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                         disabled={nativeAuthBusy || native2fa.length !== 6}
                         onClick={() => void verifyNative2fa()}
                       >
-                        {nativeAuthBusy ? "…" : (locale === "zh" ? "验证并启动" : "Verify & start")}
+                        {nativeAuthBusy ? "…" : (locale === "zh" ? "验证" : "Verify")}
                       </button>
                     </div>
                   ) : (
@@ -582,7 +580,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                         disabled={nativeAuthBusy || !nativeAppleId.trim() || !nativePassword}
                         onClick={() => void loginNative()}
                       >
-                        {nativeAuthBusy ? "…" : (locale === "zh" ? "登录并启动" : "Sign in & start")}
+                        {nativeAuthBusy ? "…" : (locale === "zh" ? "登录" : "Sign in")}
                       </button>
                     </div>
                   )}
@@ -599,11 +597,11 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                         disabled={syncingSession}
                         onClick={() => void syncSession()}
                       >
-                        {syncingSession ? "…" : (locale === "zh" ? "↻ 重新同步登录态" : "↻ Re-sync session")}
+                        {syncingSession ? "…" : (locale === "zh" ? "↻ 重新同步" : "↻ Re-sync")}
                       </button>
                       {form.cookies_source === "native" && (
                         <span className="text-[11.5px]" style={{ color: "var(--success)" }}>
-                          {locale === "zh" ? "已同步到主程序" : "Shared with app"}
+                          {locale === "zh" ? "已同步" : "Synced"}
                         </span>
                       )}
                     </div>
@@ -614,9 +612,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                     </div>
                   )}
                   <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    {locale === "zh"
-                      ? "凭据仅发送给本机内置引擎，不写入配置文件；登录成功后自动分享 media-user-token 给播放器与下载，无需再从浏览器导出导入 cookies。"
-                      : "Credentials go only to the local bundled engine and are never written to settings. On sign-in the media-user-token is shared with the player automatically — no browser cookie export/import needed."}
+                    {locale === "zh" ? "登录状态自动同步。" : "Sign-in is synced automatically."}
                   </div>
                 </div>
               </div>
@@ -655,12 +651,10 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               />
             </Section>
 
-            <Section title={locale === "zh" ? "登录态与引擎" : "Session & Engine"}>
+            <Section title={locale === "zh" ? "登录态" : "Session"}>
               {form.cookies_source === "native" && (
                 <div className="text-[11.5px]" style={{ color: "var(--success)", padding: "10px 16px 0" }}>
-                  {locale === "zh"
-                    ? "✓ 当前由内置 Apple ID 登录自动同步，无需手动导入 cookies（修改此项将恢复为手动模式）"
-                    : "✓ Automatically synced from the bundled Apple ID sign-in; no manual cookie import needed"}
+                  {locale === "zh" ? "✓ 由 Apple ID 登录自动同步" : "✓ Synced from Apple ID sign-in"}
                 </div>
               )}
               <DepRow

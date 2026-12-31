@@ -133,7 +133,7 @@ pub fn write_web_cookies(token: &str) -> Result<PathBuf, String> {
 async fn validate_web_token(token: &str, region: &str) -> Result<AppleMusicApi, String> {
     AppleMusicApi::create(Some(region), "en-US", None, Some(token.to_string()))
         .await
-        .map_err(|e| format!("原生 token 未能通过 Apple Music 网页接口校验：{e}"))
+        .map_err(|e| format!("登录态同步失败：{e}"))
 }
 
 /// Install `token` as the app's web session after validating it against the

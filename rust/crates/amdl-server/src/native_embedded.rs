@@ -261,7 +261,7 @@ impl NativeSupervisor {
             return Err("已配置为使用外部原生服务".into());
         }
         if !Self::has_cached_account() {
-            return Err("内置原生引擎尚未登录 Apple ID，请在设置页登录".into());
+            return Err("请登录 Apple ID".into());
         }
         let _gate = self.start_gate.lock().await;
         if let Some(url) = self.running_url().await {
@@ -299,7 +299,7 @@ impl NativeSupervisor {
             if let Ok(Some(_)) = child.try_wait() {
                 let tail = Self::log_tail(12);
                 return Err(if tail.contains("no cached account") || tail.contains("APPLE_ID") {
-                    "内置原生引擎尚未登录 Apple ID，请在「设置 → Dolby Atmos 原版 · macOS 原生」登录".into()
+                    "请在「设置 → Apple ID · Atmos」登录".into()
                 } else {
                     format!("内置原生服务提前退出：{}", tail)
                 });
@@ -313,7 +313,7 @@ impl NativeSupervisor {
                         .is_some_and(|r| !r.is_array() || !r.as_array().unwrap().is_empty());
                     if !authed {
                         let _ = child.kill().await;
-                        return Err("内置原生引擎尚未登录 Apple ID，请在设置页登录".into());
+                        return Err("请登录 Apple ID".into());
                     }
                     let url = format!("http://127.0.0.1:{port}");
                     *self.service.lock().await = Some(ServiceSlot { child, port });

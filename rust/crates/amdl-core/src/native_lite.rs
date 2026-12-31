@@ -168,11 +168,11 @@ impl NativeLiteClient {
             .unwrap_or(false);
 
         let message = if !authenticated {
-            "原生服务已启动，但 Apple ID 尚未登录".to_string()
+            "尚未登录 Apple ID".to_string()
         } else if !key_capable {
-            "原生服务未启用 FairPlay 密钥导出".to_string()
+            "无法获取 Atmos 解密密钥".to_string()
         } else {
-            format!("macOS 原生 Atmos 已就绪（区域 {}）", regions.join(","))
+            format!("Atmos 已就绪（区域 {}）", regions.join(","))
         };
 
         Ok(NativeStatus {

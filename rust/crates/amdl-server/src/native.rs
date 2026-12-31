@@ -62,13 +62,13 @@ async fn probe_with_context(
 ) -> NativeStatus {
     let mut status = base_status(&cfg, bundled, signed_in);
     if !cfg.enabled {
-        status.message = "原生 Atmos 已在设置中关闭；将回退到 wrapper-v2 或 AAC (web)".into();
+        status.message = "Dolby Atmos 解密已关闭".into();
         return status;
     }
     let probed = match NativeLiteClient::new(&cfg.url).probe().await {
         Ok(v) => v,
         Err(err) => {
-            status.message = format!("原生服务探测失败：{err}");
+            status.message = format!("连接失败：{err}");
             return status;
         }
     };
@@ -80,7 +80,7 @@ async fn probe_with_context(
     status.apple_id = probed.apple_id;
     status.message = if !probed.reachable {
         if bundled {
-            "内置原生引擎未运行，请重新登录或检查设置".into()
+            "请重新登录 Apple ID".into()
         } else {
             format!("未检测到 macOS 原生服务（{}）；请检查外部服务", cfg.url)
         }
@@ -113,7 +113,7 @@ async fn effective_status(state: &AppState, autostart: bool) -> NativeStatus {
         status.reachable = false;
         status.authenticated = false;
         status.key_capable = false;
-        status.message = "内置原生引擎已随应用安装，请在下方登录 Apple ID".into();
+        status.message = "请登录 Apple ID".into();
     }
     status
 }
