@@ -674,24 +674,12 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
               </Row>
             </Section>
 
-            <Section title={locale === "zh" ? "文件命名" : "File Naming"}>
-              <DepRow
-                label={t("settings.template_folder_album")}
-                value={form.template_folder_album}
-                onChange={(v) => set("template_folder_album", v)}
-                dep={null}
-                checking={false}
-                onCheck={() => {}}
-              />
-              <DepRow
-                label={t("settings.template_file_single_disc")}
-                value={form.template_file_single_disc}
-                onChange={(v) => set("template_file_single_disc", v)}
-                dep={null}
-                checking={false}
-                onCheck={() => {}}
-              />
-            </Section>
+            <NamingSection
+              folder={form.template_folder_album ?? "{album_artist}/{album}"}
+              file={form.template_file_single_disc ?? "{track:02d} {title}"}
+              onFolder={(v) => set("template_folder_album", v)}
+              onFile={(v) => set("template_file_single_disc", v)}
+            />
 
             <button
               className="btn-secondary w-full"
@@ -744,6 +732,198 @@ function ToggleRow(props: {
         className="switch"
       />
     </div>
+  );
+}
+
+/* ── 文件命名：预设 + 示例预览 + 可选自定义 ─────────────── */
+
+type TemplatePreset = { key: string; zh: string; en: string; value: string };
+
+const FOLDER_PRESETS: TemplatePreset[] = [
+  { key: "artist_album", zh: "艺人 / 专辑", en: "Artist / Album", value: "{album_artist}/{album}" },
+  { key: "album", zh: "专辑", en: "Album", value: "{album}" },
+  { key: "none", zh: "不建子文件夹", en: "No subfolder", value: "" },
+];
+
+const FILE_PRESETS: TemplatePreset[] = [
+  { key: "track_title", zh: "曲目号 曲名", en: "Track number + title", value: "{track:02d} {title}" },
+  { key: "artist_title", zh: "艺人 - 曲名", en: "Artist - title", value: "{artist} - {title}" },
+  { key: "disc_track_title", zh: "碟号-曲目号 曲名", en: "Disc-track + title", value: "{disc}-{track:02d} {title}" },
+  { key: "title", zh: "曲名", en: "Title", value: "{title}" },
+];
+
+const FOLDER_FIELDS = [
+  { zh: "专辑艺人", en: "Album artist", token: "{album_artist}" },
+  { zh: "专辑名", en: "Album", token: "{album}" },
+  { zh: "艺人", en: "Artist", token: "{artist}" },
+  { zh: "发行年份", en: "Year", token: "{date}" },
+];
+
+const FILE_FIELDS = [
+  { zh: "曲目号（01）", en: "Track (01)", token: "{track:02d}" },
+  { zh: "曲名", en: "Title", token: "{title}" },
+  { zh: "艺人", en: "Artist", token: "{artist}" },
+  { zh: "碟号", en: "Disc", token: "{disc}" },
+  { zh: "发行年份", en: "Year", token: "{date}" },
+];
+
+const NAMING_SAMPLES = {
+  zh: { album_artist: "周杰伦", album: "叶惠美", artist: "周杰伦", title: "晴天", track: 3, disc: 1, date: "2003" },
+  en: { album_artist: "Taylor Swift", album: "1989", artist: "Taylor Swift", title: "Blank Space", track: 3, disc: 1, date: "2014" },
+};
+
+function previewTemplate(template: string, sample: Record<string, string | number>): string {
+  return template.replace(/\{([a-z_]+)(?::(\d+)d)?\}/g, (full, field: string, width?: string) => {
+    const value = sample[field];
+    if (value === undefined) return full;
+    if (typeof value === "number" && width) return String(value).padStart(Number(width), "0");
+    return String(value);
+  });
+}
+
+function NamingSection(props: {
+  folder: string;
+  file: string;
+  onFolder: (v: string) => void;
+  onFile: (v: string) => void;
+}) {
+  const { t, locale } = useI18n();
+  const [customFolder, setCustomFolder] = useState(false);
+  const [customFile, setCustomFile] = useState(false);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const folderPreset = FOLDER_PRESETS.find((p) => p.value === props.folder);
+  const filePreset = FILE_PRESETS.find((p) => p.value === props.file);
+  const showFolderCustom = customFolder || !folderPreset;
+  const showFileCustom = customFile || !filePreset;
+  const sample = NAMING_SAMPLES[locale === "zh" ? "zh" : "en"];
+  const preview = `${previewTemplate(props.folder, sample)}${props.folder ? "/" : ""}${previewTemplate(props.file, sample)}.m4a`;
+
+  const insertField = (
+    value: string,
+    setter: (v: string) => void,
+    inputRef: React.RefObject<HTMLInputElement | null>,
+    token: string,
+  ) => {
+    const el = inputRef.current;
+    const start = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? value.length;
+    const next = `${value.slice(0, start)}${token}${value.slice(end)}`;
+    setter(next);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(start + token.length, start + token.length);
+    });
+  };
+
+  return (
+    <Section title={locale === "zh" ? "文件命名" : "File Naming"}>
+      <div className="text-[11.5px] px-4 pt-3" style={{ color: "var(--text-muted)" }}>
+        {t("settings.naming.hint")}
+      </div>
+
+      <Row label={t("settings.naming.folder")}>
+        <div className="flex flex-col gap-2 w-full">
+          <select
+            className="input w-full"
+            value={showFolderCustom ? "custom" : folderPreset?.key}
+            onChange={(e) => {
+              if (e.target.value === "custom") {
+                setCustomFolder(true);
+                if (!props.folder) props.onFolder("{album_artist}/{album}");
+              } else {
+                setCustomFolder(false);
+                props.onFolder(FOLDER_PRESETS.find((p) => p.key === e.target.value)?.value ?? "");
+              }
+            }}
+          >
+            {FOLDER_PRESETS.map((p) => (
+              <option key={p.key} value={p.key}>{locale === "zh" ? p.zh : p.en}</option>
+            ))}
+            <option value="custom">{t("settings.naming.custom")}</option>
+          </select>
+          {showFolderCustom && (
+            <div className="flex flex-col gap-2">
+              <input
+                ref={folderInputRef}
+                className="input w-full"
+                type="text"
+                value={props.folder}
+                onChange={(e) => props.onFolder(e.target.value)}
+              />
+              <div className="naming-chips">
+                <span className="naming-chips-label">{t("settings.naming.fields")}</span>
+                {FOLDER_FIELDS.map((f) => (
+                  <button
+                    key={f.token}
+                    type="button"
+                    className="naming-chip"
+                    title={f.token}
+                    onClick={() => insertField(props.folder, props.onFolder, folderInputRef, f.token)}
+                  >
+                    {locale === "zh" ? f.zh : f.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </Row>
+
+      <Row label={t("settings.naming.file")}>
+        <div className="flex flex-col gap-2 w-full">
+          <select
+            className="input w-full"
+            value={showFileCustom ? "custom" : filePreset?.key}
+            onChange={(e) => {
+              if (e.target.value === "custom") {
+                setCustomFile(true);
+                if (!props.file) props.onFile("{track:02d} {title}");
+              } else {
+                setCustomFile(false);
+                props.onFile(FILE_PRESETS.find((p) => p.key === e.target.value)?.value ?? "");
+              }
+            }}
+          >
+            {FILE_PRESETS.map((p) => (
+              <option key={p.key} value={p.key}>{locale === "zh" ? p.zh : p.en}</option>
+            ))}
+            <option value="custom">{t("settings.naming.custom")}</option>
+          </select>
+          {showFileCustom && (
+            <div className="flex flex-col gap-2">
+              <input
+                ref={fileInputRef}
+                className="input w-full"
+                type="text"
+                value={props.file}
+                onChange={(e) => props.onFile(e.target.value)}
+              />
+              <div className="naming-chips">
+                <span className="naming-chips-label">{t("settings.naming.fields")}</span>
+                {FILE_FIELDS.map((f) => (
+                  <button
+                    key={f.token}
+                    type="button"
+                    className="naming-chip"
+                    title={f.token}
+                    onClick={() => insertField(props.file, props.onFile, fileInputRef, f.token)}
+                  >
+                    {locale === "zh" ? f.zh : f.en}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </Row>
+
+      <div className="naming-preview">
+        <span className="naming-preview-label">{t("settings.naming.preview")}</span>
+        <span className="naming-preview-path">{preview}</span>
+      </div>
+    </Section>
   );
 }
 

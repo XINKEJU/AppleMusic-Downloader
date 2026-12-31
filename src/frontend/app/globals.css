@@ -2090,6 +2090,49 @@ input[type="checkbox"]:indeterminate::after {
   white-space: nowrap;
 }
 
+.naming-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.naming-chips-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+.naming-chip {
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg);
+  color: var(--text-body);
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.naming-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.naming-preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-top: 1px solid var(--divider);
+  font-size: 12px;
+}
+.naming-preview-label {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.naming-preview-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  color: var(--text-heading);
+  word-break: break-all;
+}
+
 .settings-advanced-summary {
   display: inline-flex;
   align-items: center;
@@ -3164,14 +3207,63 @@ input[type="range"].progress-range:disabled {
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
 }
-.install-os {
+.install-os-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 9px;
+}
+.install-os {
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--text-muted);
 }
+.install-copy-all {
+  border: 0;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.install-copy-all:hover { background: var(--accent-soft); color: var(--accent); }
+.install-step-text { min-width: 0; word-break: break-word; }
+.install-cmd-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  vertical-align: middle;
+  white-space: nowrap;
+  margin: 0 3px;
+}
+.install-cmd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-muted) 12%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  font-size: 11px;
+  color: var(--text-heading);
+}
+.install-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+}
+.install-copy:hover { background: var(--accent-soft); color: var(--accent); }
 .install-steps {
   display: flex;
   flex-direction: column;
