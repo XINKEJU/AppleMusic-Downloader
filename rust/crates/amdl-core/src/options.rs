@@ -110,7 +110,7 @@ impl Default for DownloadOptions {
             mp4box_path: default_mp4box_path(),
             max_concurrent_downloads: default_max_concurrent(),
             download_mode: DownloadMode::Ytdlp,
-            codec_song: SongCodec::AacWeb,
+            codec_song: SongCodec::Ask,
             codec_music_video: MusicVideoCodec::H264,
             quality_post: UploadedVideoQuality::Best,
             synced_lyrics_format: SyncedLyricsFormat::Lrc,
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(opts.output_path, "./Apple Music");
         assert_eq!(opts.temp_path, "./temp");
         assert_eq!(opts.max_concurrent_downloads, 2);
-        assert_eq!(opts.codec_song, SongCodec::AacWeb);
+        assert_eq!(opts.codec_song, SongCodec::Ask);
         assert_eq!(opts.cover_size, 1200);
         assert_eq!(opts.log_level, "INFO");
     }

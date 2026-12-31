@@ -161,7 +161,7 @@ export const DEFAULT_FORM: FormState = {
   mp4box_path: "MP4Box",
   nm3u8dlre_path: "N_m3u8DL-RE",
   audio_format: "",
-  codec_song: "aac-web",
+  codec_song: "ask",
   codec_music_video: "h264",
   download_mode: "ytdlp",
   cover_format: "jpg",

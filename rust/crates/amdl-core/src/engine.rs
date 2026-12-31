@@ -173,10 +173,30 @@ async fn download_track_once(
     }
 }
 
-/// Fallback chain used by the Python downloader (`core_downloader.py`):
-/// prefer the requested codec, then fall back to the two web AAC flavours when
-/// the track does not offer the requested master.
-fn song_codec_priority(primary: SongCodec) -> Vec<SongCodec> {
+/// Apple's audio tiers, highest quality first. `SongCodec::Ask` selects the
+/// best tier Apple actually advertises for each individual track and steps
+/// down only when that tier is unavailable or cannot be decrypted:
+/// Dolby Atmos (E-AC-3 spatial) → ALAC lossless → 256 kbps AAC → HE-AAC.
+const BEST_SONG_CODECS: &[SongCodec] = &[
+    SongCodec::Atmos,
+    SongCodec::Alac,
+    SongCodec::AacWeb,
+    SongCodec::Aac,
+    SongCodec::AacHeWeb,
+    SongCodec::AacHe,
+];
+
+/// When `atmos_decrypt_ready` is false, skips the dual-key Atmos tier up front
+/// so an automatic-quality download never wastes a full Atmos segment fetch
+/// just to discover it cannot be decrypted.
+fn song_codec_priority_for(primary: SongCodec, atmos_decrypt_ready: bool) -> Vec<SongCodec> {
+    if primary == SongCodec::Ask {
+        return BEST_SONG_CODECS
+            .iter()
+            .copied()
+            .filter(|c| *c != SongCodec::Atmos || atmos_decrypt_ready)
+            .collect();
+    }
     let mut priority = vec![primary];
     for fallback in [SongCodec::AacWeb, SongCodec::AacHeWeb] {
         if !priority.contains(&fallback) {
@@ -250,8 +270,10 @@ async fn download_track_with_retry(
     options: &DownloadOptions,
     reporter: &TaskReporter,
 ) -> Result<Option<DownloadedSong>, ApiError> {
+    let atmos_decrypt_ready =
+        settings::native_lite_config().is_ready() || settings::wrapper_config().is_ready();
     let candidates: Vec<Option<TrackCodec>> = match track.kind {
-        MediaKind::Song => song_codec_priority(options.codec_song)
+        MediaKind::Song => song_codec_priority_for(options.codec_song, atmos_decrypt_ready)
             .into_iter()
             .map(|c| Some(TrackCodec::Song(c)))
             .collect(),
@@ -718,16 +740,41 @@ mod tests {
     #[test]
     fn song_codec_priority_matches_python_fallback() {
         assert_eq!(
-            song_codec_priority(SongCodec::Atmos),
+            song_codec_priority_for(SongCodec::Atmos, true),
             vec![SongCodec::Atmos, SongCodec::AacWeb, SongCodec::AacHeWeb]
         );
         assert_eq!(
-            song_codec_priority(SongCodec::AacWeb),
+            song_codec_priority_for(SongCodec::AacWeb, true),
             vec![SongCodec::AacWeb, SongCodec::AacHeWeb]
         );
         assert_eq!(
-            song_codec_priority(SongCodec::Alac),
+            song_codec_priority_for(SongCodec::Alac, true),
             vec![SongCodec::Alac, SongCodec::AacWeb, SongCodec::AacHeWeb]
+        );
+    }
+
+    #[test]
+    fn auto_quality_prefers_apples_highest_available_tier() {
+        assert_eq!(
+            song_codec_priority_for(SongCodec::Ask, true),
+            vec![
+                SongCodec::Atmos,
+                SongCodec::Alac,
+                SongCodec::AacWeb,
+                SongCodec::Aac,
+                SongCodec::AacHeWeb,
+                SongCodec::AacHe,
+            ]
+        );
+        assert_eq!(
+            song_codec_priority_for(SongCodec::Ask, false),
+            vec![
+                SongCodec::Alac,
+                SongCodec::AacWeb,
+                SongCodec::Aac,
+                SongCodec::AacHeWeb,
+                SongCodec::AacHe,
+            ]
         );
     }
 

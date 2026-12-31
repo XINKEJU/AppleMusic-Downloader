@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use amdl_core::db::Store;
+use amdl_core::enums::SongCodec;
 use amdl_core::options::DownloadOptions;
 use amdl_core::paths;
 use amdl_core::settings;
@@ -520,6 +521,11 @@ async fn submit_task(
     State(state): State<AppState>,
     Json(mut options): Json<DownloadOptions>,
 ) -> Response {
+    // Always download the highest quality Apple offers for the track. Legacy
+    // `codec_song` values in settings.json (e.g. "aac-web") must never cap the
+    // quality of new downloads; the engine steps down only when a tier is not
+    // available or cannot be decrypted.
+    options.codec_song = SongCodec::Ask;
     options.normalise();
     if let Err(err) = options.validate() {
         return (
