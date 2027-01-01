@@ -312,9 +312,7 @@ mod tests {
     async fn live_wrapper_me_protocol() {
         let base = std::env::var("AMDL_TEST_WRAPPER_URL").expect("set AMDL_TEST_WRAPPER_URL");
         let client = WrapperApi::build_client();
-        let me = WrapperApi::get_me(&client, &base)
-            .await
-            .expect("live /me");
+        let me = WrapperApi::get_me(&client, &base).await.expect("live /me");
         WrapperApi::validate_api_version(&me).expect("wrapper-v2 0.0.2");
         assert_eq!(me.pointer("/runtime/playback_ready"), Some(&json!(true)));
         assert_eq!(me.pointer("/runtime/initialized"), Some(&json!(true)));
@@ -331,7 +329,10 @@ mod tests {
         let api = WrapperApi::create(&base, "127.0.0.1", 10020, None, None)
             .await
             .expect("authenticated wrapper");
-        let playback = api.get_playback("1440833098").await.expect("live /playback");
+        let playback = api
+            .get_playback("1440833098")
+            .await
+            .expect("live /playback");
         assert!(
             playback.get("songList").is_some(),
             "live /playback must carry songList"
