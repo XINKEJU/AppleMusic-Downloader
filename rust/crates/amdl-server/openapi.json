@@ -1,0 +1,3273 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "AMDL API",
+    "description": "Apple Music Downloader API (axum). Mirrors the legacy FastAPI server.\n\nAccess control: `/api/health` is public. When `AMDL_API_TOKEN` is set, every other `/api/*` request must present the token via `Authorization: Bearer <token>`, `X-AMDL-Token: <token>`, or `?token=<token>`. Without a token, only loopback clients may call `/api/*`. Non-API routes (`/docs`, `/redoc`, `/openapi.json`, static assets) are not token-protected.",
+    "version": "2.5.2"
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "tags": [
+    {
+      "name": "docs"
+    },
+    {
+      "name": "system"
+    },
+    {
+      "name": "settings"
+    },
+    {
+      "name": "native"
+    },
+    {
+      "name": "wrapper"
+    },
+    {
+      "name": "account"
+    },
+    {
+      "name": "library"
+    },
+    {
+      "name": "catalog"
+    },
+    {
+      "name": "playback"
+    },
+    {
+      "name": "local"
+    },
+    {
+      "name": "dependencies"
+    },
+    {
+      "name": "tasks"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    },
+    {
+      "tokenHeader": []
+    },
+    {
+      "tokenQuery": []
+    },
+    {}
+  ],
+  "paths": {
+    "/docs": {
+      "get": {
+        "operationId": "swagger_ui",
+        "summary": "Swagger UI",
+        "tags": [
+          "docs"
+        ],
+        "responses": {
+          "200": {
+            "description": "Swagger UI HTML page (loads /openapi.json)",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Interactive API documentation (Swagger UI). Mirrors FastAPI's docs_url.",
+        "security": []
+      }
+    },
+    "/redoc": {
+      "get": {
+        "operationId": "redoc_ui",
+        "summary": "ReDoc UI",
+        "tags": [
+          "docs"
+        ],
+        "responses": {
+          "200": {
+            "description": "ReDoc HTML page (loads /openapi.json)",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": "Alternative API documentation (ReDoc). Mirrors FastAPI's redoc_url.",
+        "security": []
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "openapi_document",
+        "summary": "OpenAPI document",
+        "tags": [
+          "docs"
+        ],
+        "responses": {
+          "200": {
+            "description": "This OpenAPI 3.0 description of the AMDL server.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "description": "Machine-readable OpenAPI 3.0 document describing every route in this server.",
+        "security": []
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Health check",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "Server is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        },
+        "description": "Public liveness probe. Always allowed without a token.",
+        "security": []
+      }
+    },
+    "/api/info": {
+      "get": {
+        "operationId": "info",
+        "summary": "Capabilities and version",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "API capabilities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/system/check-update": {
+      "get": {
+        "operationId": "check_update",
+        "summary": "Check for updates",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "Latest release info (falls back to current version when GitHub is unreachable)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "force",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Bypass the 10-minute cache"
+          }
+        ]
+      }
+    },
+    "/api/settings": {
+      "get": {
+        "operationId": "get_settings",
+        "summary": "Load settings",
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "Current settings.json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "save_settings",
+        "summary": "Merge and save settings",
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusOk"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Body is not a JSON object",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to persist settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Merges the JSON object into settings.json, clears account/library caches and re-warms catalog clients. Non-managed cookies_path clears cookies_source; embedded native URL is injected when running.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Settings"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/native/status": {
+      "get": {
+        "operationId": "native_status",
+        "summary": "Native backend status",
+        "tags": [
+          "native"
+        ],
+        "responses": {
+          "200": {
+            "description": "Effective native-lite status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/native/mode": {
+      "post": {
+        "operationId": "native_mode",
+        "summary": "Switch native engine mode",
+        "tags": [
+          "native"
+        ],
+        "responses": {
+          "200": {
+            "description": "New status and saved settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "$ref": "#/components/schemas/NativeStatus"
+                    },
+                    "settings": {
+                      "$ref": "#/components/schemas/Settings"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing/invalid mode or settings write failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to save settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "One-click switch between the bundled macOS native engine and an external native-lite/wrapper-v2 service.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "bundled",
+                      "remote"
+                    ]
+                  },
+                  "remote_url": {
+                    "type": "string",
+                    "description": "Required when mode=remote"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/native/test": {
+      "post": {
+        "operationId": "native_test",
+        "summary": "Test native backend",
+        "tags": [
+          "native"
+        ],
+        "responses": {
+          "200": {
+            "description": "Probe result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Probes the native backend after applying any `native_lite_*` overrides from the body for this probe only.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Optional native_lite_* overrides"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/native/login": {
+      "post": {
+        "operationId": "native_login",
+        "summary": "Sign in to Apple ID",
+        "tags": [
+          "native"
+        ],
+        "responses": {
+          "200": {
+            "description": "Login result (may request 2FA) plus cookie_sync",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Login failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing username or password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "username",
+                  "password"
+                ],
+                "properties": {
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/native/login/2fa": {
+      "post": {
+        "operationId": "native_login_2fa",
+        "summary": "Submit 2FA code",
+        "tags": [
+          "native"
+        ],
+        "responses": {
+          "200": {
+            "description": "Login result plus cookie_sync",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "code"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/native/logout": {
+      "post": {
+        "operationId": "native_logout",
+        "summary": "Sign out of native backend",
+        "tags": [
+          "native"
+        ],
+        "responses": {
+          "200": {
+            "description": "Status after logout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NativeStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/native/sync-session": {
+      "post": {
+        "operationId": "native_sync_session",
+        "summary": "Sync native session to web cookies",
+        "tags": [
+          "native"
+        ],
+        "responses": {
+          "200": {
+            "description": "Session sync result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Native service unavailable or not enabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Reinstalls the app's web session from the current native-lite backend (bundled helper or configured remote)."
+      }
+    },
+    "/api/wrapper/status": {
+      "get": {
+        "operationId": "wrapper_status",
+        "summary": "Wrapper backend status",
+        "tags": [
+          "wrapper"
+        ],
+        "responses": {
+          "200": {
+            "description": "Wrapper probe result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WrapperStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/wrapper/test": {
+      "post": {
+        "operationId": "wrapper_test",
+        "summary": "Test wrapper backend",
+        "tags": [
+          "wrapper"
+        ],
+        "responses": {
+          "200": {
+            "description": "Wrapper probe result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WrapperStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Probes wrapper-v2 after applying `wrapper_*` overrides from the body for this probe only.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Optional wrapper_* overrides"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account": {
+      "get": {
+        "operationId": "account_status",
+        "summary": "Account status",
+        "tags": [
+          "account"
+        ],
+        "responses": {
+          "200": {
+            "description": "Login state: logged_in, reason, cookies_path, and account details when logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account/logout": {
+      "post": {
+        "operationId": "account_logout",
+        "summary": "Clear account/library caches",
+        "tags": [
+          "account"
+        ],
+        "responses": {
+          "200": {
+            "description": "Cleared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/library/songs": {
+      "get": {
+        "operationId": "library_songs",
+        "summary": "List library songs",
+        "tags": [
+          "library"
+        ],
+        "responses": {
+          "200": {
+            "description": "Library snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibrarySongs"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Bypass the in-memory cache"
+          }
+        ]
+      }
+    },
+    "/api/library/export": {
+      "post": {
+        "operationId": "library_export",
+        "summary": "Export library",
+        "tags": [
+          "library"
+        ],
+        "responses": {
+          "200": {
+            "description": "Exported file info",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryExportResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unsupported format or empty path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to create directory or write file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "format",
+                  "path"
+                ],
+                "properties": {
+                  "format": {
+                    "type": "string",
+                    "enum": [
+                      "csv",
+                      "m3u8"
+                    ]
+                  },
+                  "path": {
+                    "type": "string",
+                    "description": "Destination path (resolved against the app data directory when relative)"
+                  },
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Export only these library ids (in order)"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/catalog/search": {
+      "get": {
+        "operationId": "catalog_search",
+        "summary": "Search Apple Music catalog",
+        "tags": [
+          "catalog"
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of catalog songs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogSearchResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "term",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Search text (empty returns an empty result)"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Page size"
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 0
+            },
+            "description": "Zero-based result offset"
+          }
+        ]
+      }
+    },
+    "/api/catalog/search/history": {
+      "get": {
+        "operationId": "catalog_search_history",
+        "summary": "Recent catalog searches",
+        "tags": [
+          "catalog"
+        ],
+        "responses": {
+          "200": {
+            "description": "Recent search terms",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchHistoryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 10
+            },
+            "description": "Clamped to 1..50"
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "clear_catalog_search_history",
+        "summary": "Clear search history",
+        "tags": [
+          "catalog"
+        ],
+        "responses": {
+          "200": {
+            "description": "Cleared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lyrics": {
+      "get": {
+        "operationId": "lyrics_for_song",
+        "summary": "Lyrics for a catalog song",
+        "tags": [
+          "catalog"
+        ],
+        "responses": {
+          "200": {
+            "description": "Plain and synced lyrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LyricsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_song_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Lookup order: in-memory cache, SQLite cache, legacy disk cache, upstream lyrics-only fetch. Positive answers are cached.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Catalog song id (digits only, max 32 chars)"
+          }
+        ]
+      }
+    },
+    "/api/playback/prepare": {
+      "post": {
+        "operationId": "prepare_playback",
+        "summary": "Prepare decrypted audio for playback",
+        "tags": [
+          "playback"
+        ],
+        "responses": {
+          "200": {
+            "description": "Stream URL and cache state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybackPrepared"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_playback_id or upstream Invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream Apple Music failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Downloads and decrypts the full audio into the playback cache on first call; later calls return immediately with cached=true.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/playback/audio/{id}": {
+      "get": {
+        "operationId": "playback_audio",
+        "summary": "Stream prepared audio",
+        "tags": [
+          "playback"
+        ],
+        "responses": {
+          "200": {
+            "description": "Audio bytes (Range requests supported)",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Partial content",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found / not_prepared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Song id used with /api/playback/prepare"
+          }
+        ]
+      }
+    },
+    "/api/local/tracks": {
+      "get": {
+        "operationId": "local_list_tracks",
+        "summary": "List local tracks",
+        "tags": [
+          "local"
+        ],
+        "responses": {
+          "200": {
+            "description": "Reconciled local tracks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalTracksResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Rescans configured download roots and configured task roots, reconciling disk with SQLite.",
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Accepted for compatibility; reconciliation always runs"
+          }
+        ]
+      }
+    },
+    "/api/local/tracks/{id}": {
+      "delete": {
+        "operationId": "local_remove_track",
+        "summary": "Unregister a local track",
+        "tags": [
+          "local"
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ok"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "track_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "invalid_track_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Removes the track from the local database; the file stays on disk.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "24-character hex track id"
+          }
+        ]
+      }
+    },
+    "/api/local/import": {
+      "post": {
+        "operationId": "local_import",
+        "summary": "Import local audio files/folders",
+        "tags": [
+          "local"
+        ],
+        "responses": {
+          "200": {
+            "description": "Import summary and resulting tracks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalImportResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "empty_import_paths / empty_import_path",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "paths"
+                ],
+                "properties": {
+                  "paths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/local/export": {
+      "post": {
+        "operationId": "local_export",
+        "summary": "Export local audio files",
+        "tags": [
+          "local"
+        ],
+        "responses": {
+          "200": {
+            "description": "Copy summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalExportResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Export rejected (e.g. invalid directory)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "directory"
+                ],
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Export only these tracks (all when omitted)"
+                  },
+                  "directory": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/local/audio/{id}": {
+      "get": {
+        "operationId": "local_audio",
+        "summary": "Stream local audio file",
+        "tags": [
+          "local"
+        ],
+        "responses": {
+          "200": {
+            "description": "Audio bytes (Range requests supported)",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "Partial content",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found / local_audio_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "24-character hex track id"
+          }
+        ]
+      }
+    },
+    "/api/local/lyrics/{id}": {
+      "get": {
+        "operationId": "local_lyrics",
+        "summary": "Local lyrics for a track",
+        "tags": [
+          "local"
+        ],
+        "responses": {
+          "200": {
+            "description": "Sidecar or embedded lyrics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalLyricsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "24-character hex track id"
+          }
+        ]
+      }
+    },
+    "/api/local/artwork/{id}": {
+      "get": {
+        "operationId": "local_artwork",
+        "summary": "Local artwork for a track",
+        "tags": [
+          "local"
+        ],
+        "responses": {
+          "200": {
+            "description": "Artwork image bytes",
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found / artwork_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "24-character hex track id"
+          }
+        ]
+      }
+    },
+    "/api/dependencies": {
+      "get": {
+        "operationId": "check_dependencies",
+        "summary": "Check external dependencies",
+        "tags": [
+          "dependencies"
+        ],
+        "responses": {
+          "200": {
+            "description": "Status of ffmpeg, ffprobe, MP4Box and N_m3u8DL-RE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependenciesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ffmpeg_path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Override ffmpeg path"
+          },
+          {
+            "name": "ffprobe_path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Override ffprobe path"
+          },
+          {
+            "name": "mp4box_path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Override MP4Box path"
+          },
+          {
+            "name": "nm3u8dlre_path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Override N_m3u8DL-RE path"
+          }
+        ]
+      }
+    },
+    "/api/dependencies/download-progress": {
+      "get": {
+        "operationId": "dependency_download_progress",
+        "summary": "Dependency download progress",
+        "tags": [
+          "dependencies"
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-dependency progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DependencyProgressResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/temp": {
+      "delete": {
+        "operationId": "clean_temp",
+        "summary": "Clean temp directory",
+        "tags": [
+          "system"
+        ],
+        "responses": {
+          "200": {
+            "description": "Count of cleaned items",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Removes items from the temp directory and clears the playback cache."
+      }
+    },
+    "/api/tasks": {
+      "post": {
+        "operationId": "submit_task",
+        "summary": "Submit download task",
+        "tags": [
+          "tasks"
+        ],
+        "responses": {
+          "200": {
+            "description": "Task accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSubmitted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid download options",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to enqueue task",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "Options are normalised and validated; `codec_song` is forced to `ask`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadOptions"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "list_tasks",
+        "summary": "List tasks",
+        "tags": [
+          "tasks"
+        ],
+        "responses": {
+          "200": {
+            "description": "All tasks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "include_logs",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Include per-task logs"
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "clear_tasks",
+        "summary": "Clear finished tasks",
+        "tags": [
+          "tasks"
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed count",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}": {
+      "get": {
+        "operationId": "get_task",
+        "summary": "Get task details",
+        "tags": [
+          "tasks"
+        ],
+        "responses": {
+          "200": {
+            "description": "Task snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Task not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "cancel_task",
+        "summary": "Cancel a task",
+        "tags": [
+          "tasks"
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Task not found or finished",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delete",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Also remove the task record"
+          }
+        ]
+      }
+    },
+    "/api/ws/{task_id}": {
+      "get": {
+        "operationId": "task_ws",
+        "summary": "Task progress WebSocket",
+        "tags": [
+          "tasks"
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching protocols: WebSocket stream. First message is `{type:\"subscribed\", ...}`; subsequent messages are task updates (`progress`, `parsing`, `log`, `status`, ...)."
+          },
+          "404": {
+            "description": "Task not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized (AMDL_API_TOKEN set and missing/invalid token)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden (desktop Host/Origin guard)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "WebSocket upgrade endpoint. Sends a snapshot of the current task state on connect and then broadcasts live updates.",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "AMDL_API_TOKEN as a Bearer token"
+      },
+      "tokenHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-AMDL-Token"
+      },
+      "tokenQuery": {
+        "type": "apiKey",
+        "in": "query",
+        "name": "token"
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "StatusOk": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "ok"
+          }
+        }
+      },
+      "Ok": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": [
+          "status",
+          "version"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "ok"
+          },
+          "version": {
+            "type": "string",
+            "example": "2.5.2"
+          }
+        }
+      },
+      "ValueLabel": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "ApiInfo": {
+        "type": "object",
+        "properties": {
+          "api_version": {
+            "type": "string"
+          },
+          "supported_codecs_song": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValueLabel"
+            }
+          },
+          "supported_codecs_music_video": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValueLabel"
+            }
+          },
+          "supported_cover_formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValueLabel"
+            }
+          },
+          "supported_download_modes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValueLabel"
+            },
+            "description": "Empty: the native engine always uses its built-in downloader."
+          },
+          "supported_audio_conversion_formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "supported_video_conversion_formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "settings.json contents (partial patch on POST is merged)."
+      },
+      "NativeStatus": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Native-lite backend status (reachable, authenticated, key_capable, key_formats, regions, apple_id, endpoint, message, ...)."
+      },
+      "WrapperStatus": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Wrapper-v2 backend status reported by the probe."
+      },
+      "TaskProgress": {
+        "type": "object",
+        "properties": {
+          "completed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "percent": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "ParsingProgress": {
+        "type": "object",
+        "description": "Playlist parsing progress, null when not parsing.",
+        "required": [
+          "completed",
+          "total",
+          "current_title"
+        ],
+        "properties": {
+          "completed": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer",
+            "nullable": true
+          },
+          "current_title": {
+            "type": "string"
+          }
+        }
+      },
+      "Task": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "progress": {
+            "$ref": "#/components/schemas/TaskProgress"
+          },
+          "parsing": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ParsingProgress"
+              }
+            ],
+            "nullable": true
+          },
+          "error_count": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "logs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "output_path": {
+            "type": "string"
+          },
+          "output_dir": {
+            "type": "string"
+          }
+        }
+      },
+      "TaskList": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Task"
+            }
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "TaskSubmitted": {
+        "type": "object",
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "example": "pending"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "DownloadOptions": {
+        "type": "object",
+        "description": "DownloadOptions (amdl-core/src/options.rs). `urls` and `cookies_path` are required; `codec_song` is forced to `ask` (highest available tier).",
+        "required": [
+          "urls",
+          "cookies_path"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cookies_path": {
+            "type": "string"
+          },
+          "output_path": {
+            "type": "string"
+          },
+          "temp_path": {
+            "type": "string"
+          },
+          "wvd_path": {
+            "type": "string",
+            "nullable": true
+          },
+          "ffmpeg_path": {
+            "type": "string"
+          },
+          "max_concurrent_downloads": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16,
+            "default": 4
+          },
+          "synced_lyrics_format": {
+            "type": "string",
+            "enum": [
+              "lrc",
+              "srt",
+              "ttml"
+            ],
+            "default": "lrc"
+          },
+          "cover_format": {
+            "type": "string",
+            "enum": [
+              "jpg",
+              "png",
+              "raw"
+            ],
+            "default": "jpg"
+          },
+          "cover_size": {
+            "type": "integer",
+            "minimum": 50,
+            "maximum": 5000,
+            "default": 1200
+          },
+          "audio_format": {
+            "type": "string",
+            "nullable": true
+          },
+          "video_format": {
+            "type": "string",
+            "nullable": true
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "save_cover": {
+            "type": "boolean"
+          },
+          "save_playlist": {
+            "type": "boolean"
+          },
+          "synced_lyrics_only": {
+            "type": "boolean"
+          },
+          "no_synced_lyrics": {
+            "type": "boolean"
+          },
+          "read_urls_as_txt": {
+            "type": "boolean"
+          },
+          "truncate": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "language": {
+            "type": "string",
+            "default": "en-US"
+          },
+          "log_level": {
+            "type": "string",
+            "enum": [
+              "DEBUG",
+              "INFO",
+              "WARNING",
+              "ERROR",
+              "CRITICAL"
+            ],
+            "default": "INFO"
+          }
+        }
+      },
+      "LibrarySong": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "catalog_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "title": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "album": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "artwork_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "preview_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "url": {
+            "type": "string",
+            "nullable": true
+          },
+          "has_lyrics": {
+            "type": "boolean"
+          }
+        }
+      },
+      "LibrarySongs": {
+        "type": "object",
+        "properties": {
+          "songs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibrarySong"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "storefront": {
+            "type": "string"
+          },
+          "cached": {
+            "type": "boolean"
+          }
+        }
+      },
+      "LibraryExportResult": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "format": {
+            "type": "string"
+          }
+        }
+      },
+      "CatalogSearchResult": {
+        "type": "object",
+        "properties": {
+          "term": {
+            "type": "string"
+          },
+          "storefront": {
+            "type": "string"
+          },
+          "songs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibrarySong"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_offset": {
+            "type": "integer"
+          }
+        }
+      },
+      "SearchHistoryItem": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "One persisted catalog search term (term, count, last_searched_at, ...)."
+      },
+      "SearchHistoryResponse": {
+        "type": "object",
+        "properties": {
+          "storefront": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchHistoryItem"
+            }
+          }
+        }
+      },
+      "LyricsResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "plain": {
+            "type": "string",
+            "nullable": true
+          },
+          "synced": {
+            "type": "string",
+            "nullable": true
+          },
+          "has_lyrics": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PlaybackPrepared": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "cached": {
+            "type": "boolean"
+          },
+          "bytes": {
+            "type": "integer"
+          }
+        }
+      },
+      "LocalTrack": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "album": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "format": {
+            "type": "string"
+          },
+          "catalog_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "has_lyrics": {
+            "type": "boolean"
+          },
+          "artwork_url": {
+            "type": "string",
+            "nullable": true
+          },
+          "audio_url": {
+            "type": "string"
+          },
+          "added_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "LocalTracksResponse": {
+        "type": "object",
+        "properties": {
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalTrack"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "roots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "LocalImportResult": {
+        "type": "object",
+        "properties": {
+          "added": {
+            "type": "integer"
+          },
+          "updated": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalTrack"
+            }
+          }
+        }
+      },
+      "LocalExportResult": {
+        "type": "object",
+        "properties": {
+          "directory": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "LocalLyricsResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "synced": {
+            "type": "string",
+            "nullable": true
+          },
+          "plain": {
+            "type": "string",
+            "nullable": true
+          },
+          "has_lyrics": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DependencyItem": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string",
+            "nullable": true
+          },
+          "version": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "DependenciesResponse": {
+        "type": "object",
+        "properties": {
+          "all_ok": {
+            "type": "boolean"
+          },
+          "dependencies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DependencyItem"
+            }
+          }
+        }
+      },
+      "DependencyProgress": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "progress": {
+            "type": "number",
+            "format": "double"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "DependencyProgressResponse": {
+        "type": "object",
+        "properties": {
+          "dependencies": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DependencyProgress"
+            }
+          }
+        }
+      },
+      "UpdateInfo": {
+        "type": "object",
+        "properties": {
+          "has_update": {
+            "type": "boolean"
+          },
+          "current_version": {
+            "type": "string"
+          },
+          "latest_version": {
+            "type": "string"
+          },
+          "release_notes": {
+            "type": "string"
+          },
+          "release_url": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

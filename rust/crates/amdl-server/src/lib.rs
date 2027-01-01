@@ -254,6 +254,82 @@ async fn api_not_found() -> Response {
         .into_response()
 }
 
+// ── API documentation (`/docs`, `/redoc`, `/openapi.json`) ─────────────
+//
+// The OpenAPI document lives in `openapi.json` next to `Cargo.toml` and is
+// embedded at compile time. Route parity (no missing or invented operations)
+// and `info.version == VERSION` are enforced by unit tests.
+
+const OPENAPI_JSON: &str = include_str!("../openapi.json");
+
+async fn openapi_document() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        OPENAPI_JSON,
+    )
+        .into_response()
+}
+
+const SWAGGER_UI_HTML: &str = r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AMDL API - Swagger UI</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"/>
+<style>body{margin:0;background:#fafafa}</style>
+</head>
+<body>
+<div id="swagger-ui"></div>
+<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js" crossorigin></script>
+<script>
+window.onload = function () {
+  window.ui = SwaggerUIBundle({
+    url: "/openapi.json",
+    dom_id: "#swagger-ui",
+    deepLinking: true,
+    presets: [SwaggerUIBundle.presets.apis],
+    layout: "BaseLayout"
+  });
+};
+</script>
+<noscript>See <a href="/openapi.json">/openapi.json</a> for the raw OpenAPI document.</noscript>
+</body>
+</html>
+"##;
+
+const REDOC_UI_HTML: &str = r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>AMDL API - ReDoc</title>
+<style>body{margin:0;padding:0}</style>
+</head>
+<body>
+<redoc spec-url="/openapi.json"></redoc>
+<script src="https://cdn.jsdelivr.net/npm/redoc@next/bundles/redoc.standalone.js"></script>
+<noscript>See <a href="/openapi.json">/openapi.json</a> for the raw OpenAPI document.</noscript>
+</body>
+</html>
+"##;
+
+async fn swagger_ui() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        SWAGGER_UI_HTML,
+    )
+        .into_response()
+}
+
+async fn redoc_ui() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        REDOC_UI_HTML,
+    )
+        .into_response()
+}
+
 pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/health", get(health))
@@ -297,6 +373,10 @@ pub fn build_router(state: AppState) -> Router {
         // Catch-all so unknown API paths return JSON 404 instead of falling
         // through to the SPA index.html fallback below.
         .route("/api/{*rest}", any(api_not_found))
+        // Interactive API docs (mirrors FastAPI's docs_url / redoc_url).
+        .route("/docs", get(swagger_ui))
+        .route("/redoc", get(redoc_ui))
+        .route("/openapi.json", get(openapi_document))
         .with_state(state.clone());
 
     let router = api.layer(middleware::from_fn_with_state(state.clone(), auth_middleware));
@@ -808,6 +888,233 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// `(METHOD, path)` pairs collected from `.route(...)` calls inside
+    /// `build_router` (the catch-all `/api/{*rest}` is excluded).
+    fn router_operations_from_source() -> std::collections::BTreeSet<(String, String)> {
+        let source = include_str!("lib.rs");
+        let start = source.find("pub fn build_router").expect("build_router");
+        let tail = &source[start..];
+        let end_rel = tail.find("let router = api.layer").expect("router end");
+        let body = &tail[..end_rel];
+        let mut ops = std::collections::BTreeSet::new();
+        let mut cursor = 0;
+        while let Some(found) = body[cursor..].find(".route(") {
+            let args_start = cursor + found + ".route(".len();
+            let bytes = body.as_bytes();
+            let mut i = args_start;
+            let mut depth = 1i32;
+            let mut in_string = false;
+            let mut args = String::new();
+            while i < bytes.len() && depth > 0 {
+                let byte = bytes[i];
+                if byte == b'"' {
+                    in_string = !in_string;
+                    args.push('"');
+                } else if in_string {
+                    args.push(byte as char);
+                } else if byte == b'(' {
+                    depth += 1;
+                    args.push('(');
+                } else if byte == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    args.push(')');
+                } else {
+                    args.push(byte as char);
+                }
+                i += 1;
+            }
+            cursor = i + 1;
+
+            let mut parts = args.splitn(2, ',');
+            let path = parts
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_matches('"')
+                .to_string();
+            let expr = parts.next().unwrap_or_default();
+            if path.is_empty() || path.contains("{*") {
+                continue;
+            }
+            let mut expr_depth = 0i32;
+            let mut word = String::new();
+            for ch in expr.chars() {
+                if ch == '(' {
+                    let method = match word.trim() {
+                        "get" => Some("GET"),
+                        "post" => Some("POST"),
+                        "put" => Some("PUT"),
+                        "patch" => Some("PATCH"),
+                        "delete" => Some("DELETE"),
+                        _ => None,
+                    };
+                    if expr_depth == 0 {
+                        if let Some(method) = method {
+                            ops.insert((method.to_string(), path.clone()));
+                        }
+                    }
+                    expr_depth += 1;
+                    word.clear();
+                } else if ch == ')' {
+                    expr_depth -= 1;
+                    word.clear();
+                } else if ch.is_ascii_alphanumeric() || ch == '_' {
+                    word.push(ch);
+                } else {
+                    word.clear();
+                }
+            }
+        }
+        ops
+    }
+
+    #[test]
+    fn openapi_document_matches_router_routes() {
+        let actual = router_operations_from_source();
+        let doc: Value = serde_json::from_str(OPENAPI_JSON).expect("openapi.json must be valid JSON");
+        let mut documented = std::collections::BTreeSet::new();
+        for (path, item) in doc["paths"].as_object().expect("paths object") {
+            for method in item.as_object().expect("path item").keys() {
+                let upper = method.to_ascii_uppercase();
+                if ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&upper.as_str()) {
+                    documented.insert((upper, path.clone()));
+                }
+            }
+        }
+        assert_eq!(
+            documented, actual,
+            "openapi.json and build_router() are out of sync"
+        );
+        assert_eq!(
+            doc["info"]["version"].as_str().unwrap_or_default(),
+            VERSION,
+            "openapi.json info.version must match VERSION"
+        );
+    }
+
+    #[tokio::test]
+    async fn docs_endpoints_serve_ui_and_spec() {
+        let app = build_router(test_state("secret"));
+
+        let resp = app
+            .clone()
+            .oneshot(HttpRequest::get("/docs").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html"));
+        let html = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains("Swagger UI"));
+        assert!(html.contains("/openapi.json"));
+
+        let resp = app
+            .clone()
+            .oneshot(HttpRequest::get("/redoc").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains("ReDoc"));
+        assert!(html.contains(r#"spec-url="/openapi.json""#));
+
+        // Spec and UI stay reachable even when AMDL_API_TOKEN protects /api/*.
+        let resp = app
+            .oneshot(HttpRequest::get("/openapi.json").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("application/json"));
+        let doc = body_json(resp).await;
+        assert_eq!(doc["openapi"], "3.0.3");
+        assert_eq!(doc["info"]["title"], "AMDL API");
+        assert_eq!(doc["info"]["version"], VERSION);
+        assert!(doc["paths"]["/api/health"]["get"].is_object());
+        assert!(doc["paths"]["/api/ws/{task_id}"]["get"].is_object());
+        assert_eq!(doc["paths"]["/api/health"]["get"]["security"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn docs_routes_win_over_spa_fallback_and_keep_api_404() {
+        let dir = std::env::temp_dir().join(format!("amdl-docs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<html>app-shell</html>").unwrap();
+        let mut st = test_state("");
+        st.frontend_dir = Some(dir.clone());
+        let app = build_router(st);
+
+        let resp = app
+            .clone()
+            .oneshot(HttpRequest::get("/docs").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), 1 << 20)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains("Swagger UI"));
+        assert!(!html.contains("app-shell"));
+
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/library/albums/123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(&body[..], b"<html>app-shell</html>");
+
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/openapi.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(body_json(resp).await["openapi"], "3.0.3");
+
+        let resp = app
+            .oneshot(
+                HttpRequest::get("/api/does-not-exist")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body_json(resp).await["detail"], "Not Found");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]
