@@ -2619,6 +2619,13 @@
             },
             "description": "Empty: the native engine always uses its built-in downloader."
           },
+          "supported_drm_backends": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ValueLabel"
+            },
+            "description": "DRM backends wired into the native engine (currently only `widevine`)."
+          },
           "supported_audio_conversion_formats": {
             "type": "array",
             "items": {
@@ -2630,6 +2637,34 @@
             "items": {
               "type": "string"
             }
+          },
+          "unsupported_capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsupportedCapability"
+            },
+            "description": "Capabilities that are recognised but intentionally not implemented (e.g. `playready`)."
+          }
+        }
+      },
+      "UnsupportedCapability": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "detail"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "playready"
+          },
+          "label": {
+            "type": "string",
+            "example": "PlayReady DRM (--drm-backend playready / --prd-path)"
+          },
+          "detail": {
+            "type": "string"
           }
         }
       },

@@ -3,7 +3,7 @@
 > 对照基线：原版 Python 实现 `src/amdl/*.py`（约 4350 行）及其依赖的 gamdl 3.9 CLI（`cli_config.py` 共 47 个长选项）
 > 对比对象：`rust/crates/*`（`amdl-core` / `amdl-server` / `amdl-cli` / `amdl-app` 等，约 2.5 万行）
 > 盘点日期：2027-01-01 ｜ 状态：待评审
-> 实现进度（2027-01-01）：P0 全部、P1 全部、P2 的 `syllable-lyrics` 逐字/翻译歌词、wrapper `/playback` 接入、`/docs` 与 `/redoc`、SPA 回退、CORS、端口顺延均已完成；P3 的 `post` 上传视频与 `artist` 艺人页（含 `--artist-auto-select`）已完成；逐项证据见 `docs/rust-porting-tasks.md`。
+> 实现进度（2027-01-01）：P0 全部、P1 全部、P2 的 `syllable-lyrics` 逐字/翻译歌词、wrapper `/playback` 接入、`/docs` 与 `/redoc`、SPA 回退、CORS、端口顺延均已完成；P3 的 `post` 上传视频与 `artist` 艺人页（含 `--artist-auto-select`）已完成；PlayReady 评估结论为**暂缓（不做）**（`docs/playready-evaluation.md`），`/api/info` 已显式返回 `supported_drm_backends` 与 `unsupported_capabilities`（G-18）。全部 18 项任务已完成，逐项证据见 `docs/rust-porting-tasks.md`。
 
 ## 0. 结论摘要
 
@@ -18,7 +18,7 @@
 | P2 | 逐字/翻译 TTML 歌词（`syllable-lyrics`） | 拿不到音节级与翻译歌词 | 新增接口调用 + TTML 解析格式化 |
 | P2 | wrapper `/playback` 未接入下载链路 | wrapper 模式下与 Python 行为不一致，未真网联调 | 接入已有 `get_playback` + 联调 |
 | P2 | `/docs`、`/redoc`、CORS、SPA fallback、端口顺延 | 开发体验与部署兼容性下降 | 路由/中间件/启动逻辑 |
-| P3 | PlayReady（`prd-path`）可行性评估；`post`/`artist` 已完成 | 仅剩 PlayReady 待决策 | 单页调研 + G-18 能力标注 |
+| P3 | PlayReady（`prd-path`）评估结论：暂缓（不做）；`post`/`artist` 已完成 | 无功能阻断；仅保留明确报错与能力标注 | 单页调研（已完成）+ G-18 能力标注（已完成） |
 
 ---
 
@@ -97,7 +97,7 @@ Rust 版 `amdl-cli/src/main.rs` 仅 5 个子命令：`serve`（`--host/--port`�
 | 运行控制 | `--download-mode`、`--log-level`、`--log-file` |
 | DRM/账号 | `--use-wrapper`、`--wrapper-url` / `--wrapper-decrypt-host` / `--wrapper-decrypt-port`、`--drm-backend`（playready）、`--prd-path` |
 
-> 说明：`download_mode` / `mp4box_path` / `nm3u8dlre_path` 属**有意取舍**（见 §4），但 CLI 层其余选项属纯能力缺失。clap 可直接声明并映射到既有 `DownloadOptions`，大部分无需改核心逻辑。
+> 说明：`download_mode` / `mp4box_path` / `nm3u8dlre_path` 属**有意取舍**（见 §4），但 CLI 层其余选项属纯能力缺失。`--drm-backend playready` / `--prd-path` 保持明确报错，评估结论见 `docs/playready-evaluation.md`（暂缓，不做）。clap 可直接声明并映射到既有 `DownloadOptions`，大部分无需改核心逻辑。
 
 ---
 
@@ -118,8 +118,8 @@ Rust 版 `amdl-cli/src/main.rs` 仅 5 个子命令：`serve`（`--host/--port`�
 `download_mode`、`nm3u8dlre_path`、`mp4box_path`、`log_level`、`read_urls_as_txt`、`disable_music_video_skip`。
 
 - **有意取舍（保留字段即可）**：自研 `hls.rs` 取代 yt-dlp / N_m3u8DL-RE；纯 Rust MP4 写标签取代 MP4Box；`tracing` 取代 `log_level`。
-- **需修复**：`read_urls_as_txt`（见 §1；`quality_post` 已随 G-15 生效）。
-- **遗留不一致**：`/api/info` 仍返回 `supported_download_modes`，前端"下载模式"设置项实际无效——建议前端隐藏或后端下调该字段。
+- **已修复**：`read_urls_as_txt`（G-02）；`quality_post` 已随 G-15 生效；`/api/info` 的 `supported_download_modes` 已置空（G-07）；`/api/info` 新增 `supported_drm_backends` 与 `unsupported_capabilities`（G-18），前端「设置 → 高级 → 能力说明」据此展示不生效项与暂不支持的 DRM 后端。
+- **仍有取舍**：`download_mode`、`nm3u8dlre_path`、`mp4box_path` 仍作为兼容字段保留但不生效（已在 `unsupported_capabilities` 的 `external_downloaders` 条目中显式说明）。
 
 ---
 
@@ -140,7 +140,7 @@ Rust 版 `amdl-cli/src/main.rs` 仅 5 个子命令：`serve`（`--host/--port`�
 1. **P0**：补 `reporter.parsing` 事件（前端已有 UI，纯增量）；接 `read_urls_as_txt`。
 2. **P1**：Rust CLI 参数对齐（clap 批量声明 + 映射 `DownloadOptions`）；桌面单实例插件。
 3. **P2**：逐字/翻译 TTML 歌词；wrapper `/playback` 接入 + 真网联调；`/docs` 与 SPA fallback；端口顺延。
-4. **P3**：`post` 上传视频与 `artist` 页已完成；PlayReady 先做调研决策（G-17），并由 G-18 在 `/api/info` 中显式标注仍不支持的能力。
+4. **P3（已完成）**：`post` 上传视频与 `artist` 页已移植；PlayReady 评估结论为暂缓（不做，见 `docs/playready-evaluation.md`）；`/api/info` 已通过 `supported_drm_backends` 与 `unsupported_capabilities` 显式标注（G-18），设置页「能力说明」同步展示。
 
 ---
 

@@ -1,9 +1,9 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { apiUrl, pickNativePath } from "../service";
+import { apiUrl, pickNativePath, useApiInfo } from "../service";
 import { useI18n } from "../i18n";
-import type { DependencyCheckItem, DependencyCheckResponse, NativeStatus } from "../service";
+import type { DependencyCheckItem, DependencyCheckResponse, NativeStatus, UnsupportedCapability } from "../service";
 import { useAppStore } from "../appStore";
 import { FOCUS_SETTINGS_EVENT, useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
@@ -15,6 +15,58 @@ interface DepDownloadStatus {
 }
 
 type SettingsTab = "general" | "quality" | "account" | "advanced";
+
+/**
+ * Mirrors `ApiInfo::current().unsupported_capabilities` so the panel still
+ * renders when `/api/info` is unreachable. Keep in sync with
+ * `rust/crates/amdl-core/src/lib.rs` and `docs/rust-porting-gap.md`.
+ */
+const FALLBACK_UNSUPPORTED: UnsupportedCapability[] = [
+  {
+    id: "playready",
+    label: "PlayReady DRM (--drm-backend playready / --prd-path)",
+    detail:
+      "The native engine only ships the Widevine backend; PlayReady is deferred (docs/playready-evaluation.md).",
+  },
+  {
+    id: "quality_post_ask",
+    label: "Interactive quality selection for uploaded videos (--uploaded-video-quality ask)",
+    detail:
+      "No interactive prompt is available: uploaded videos always download the best available rendition.",
+  },
+  {
+    id: "external_downloaders",
+    label: "External downloaders (yt-dlp / N_m3u8DL-RE / MP4Box)",
+    detail:
+      "The built-in HLS downloader and tag writer are always used; download_mode, nm3u8dlre_path and mp4box_path are compatibility placeholders.",
+  },
+];
+
+const UNSUPPORTED_ZH: Record<string, { label: string; detail: string }> = {
+  playready: {
+    label: "PlayReady DRM（--drm-backend playready / --prd-path）",
+    detail: "内置引擎仅支持 Widevine；PlayReady 评估结论为暂缓，相关参数会明确报错（见 docs/playready-evaluation.md）。",
+  },
+  quality_post_ask: {
+    label: "上传视频交互式清晰度选择（--uploaded-video-quality ask）",
+    detail: "不支持交互式选择，上传视频固定按最佳清晰度下载。",
+  },
+  external_downloaders: {
+    label: "外部下载器（yt-dlp / N_m3u8DL-RE / MP4Box）",
+    detail: "始终使用内置原生 HLS 下载器与标签写入；download_mode、nm3u8dlre_path、mp4box_path 仅为兼容占位，不生效。",
+  },
+};
+
+function localiseUnsupported(
+  cap: UnsupportedCapability,
+  locale: string
+): { label: string; detail: string } {
+  if (locale === "zh") {
+    const zh = UNSUPPORTED_ZH[cap.id];
+    if (zh) return zh;
+  }
+  return { label: cap.label, detail: cap.detail };
+}
 
 export default function Settings({ onNavigate }: { onNavigate?: (id: string) => void }) {
   const { t, locale, setLocale } = useI18n();
@@ -34,6 +86,7 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   const [nativeAuthMsg, setNativeAuthMsg] = useState("");
   const [syncingSession, setSyncingSession] = useState(false);
   const [syncMsg, setSyncMsg] = useState("");
+  const apiInfo = useApiInfo();
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const refreshNativeStatus = useCallback(async () => {
@@ -649,6 +702,32 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                 checking={checking === "N_m3u8DL-RE"}
                 onCheck={() => checkDep("N_m3u8DL-RE", form.nm3u8dlre_path)}
               />
+            </Section>
+
+            <Section title={locale === "zh" ? "能力说明" : "Capabilities"}>
+              <div style={{ padding: "12px 16px", display: "flex", flexDirection: "column", gap: 10 }}>
+                <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {locale === "zh" ? "支持的 DRM 后端：" : "Supported DRM backends: "}
+                  {apiInfo
+                    ? apiInfo.supported_drm_backends.map((b) => b.label).join(", ")
+                    : "Widevine"}
+                </div>
+                <div className="flex flex-col gap-2">
+                  {(apiInfo?.unsupported_capabilities ?? FALLBACK_UNSUPPORTED).map((cap) => {
+                    const text = localiseUnsupported(cap, locale);
+                    return (
+                      <div key={cap.id}>
+                        <div className="text-[12px]" style={{ color: "var(--text)" }}>
+                          ✗ {text.label}
+                        </div>
+                        <div className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                          {text.detail}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </Section>
 
             <Section title={locale === "zh" ? "登录态" : "Session"}>

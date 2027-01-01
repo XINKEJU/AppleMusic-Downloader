@@ -869,6 +869,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn info_lists_supported_drm_and_unsupported_capabilities() {
+        let app = build_router(test_state("secret"));
+        let resp = app
+            .oneshot(
+                HttpRequest::get("/api/info")
+                    .header("authorization", "Bearer secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = body_json(resp).await;
+        assert_eq!(body["supported_drm_backends"][0]["value"], "widevine");
+        assert_eq!(
+            body["supported_drm_backends"].as_array().map(Vec::len),
+            Some(1)
+        );
+        let ids: Vec<&str> = body["unsupported_capabilities"]
+            .as_array()
+            .expect("unsupported_capabilities array")
+            .iter()
+            .map(|item| item["id"].as_str().expect("id"))
+            .collect();
+        assert!(ids.contains(&"playready"), "{ids:?}");
+        // G-15/G-16 implemented post and artist pages, so they must no longer
+        // be advertised as unsupported.
+        assert!(!ids.contains(&"post") && !ids.contains(&"artist"), "{ids:?}");
+    }
+
+    #[tokio::test]
     async fn token_is_enforced() {
         let app = build_router(test_state("secret"));
         let resp = app

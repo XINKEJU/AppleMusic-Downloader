@@ -140,14 +140,42 @@ export interface TaskListResponse {
   total: number;
 }
 
+export interface UnsupportedCapability {
+  id: string;
+  label: string;
+  detail: string;
+}
+
 export interface ApiInfoResponse {
   api_version: string;
   supported_codecs_song: Array<{ value: string; label: string }>;
   supported_codecs_music_video: Array<{ value: string; label: string }>;
   supported_cover_formats: Array<{ value: string; label: string }>;
   supported_download_modes: Array<{ value: string; label: string }>;
+  supported_drm_backends: Array<{ value: string; label: string }>;
   supported_audio_conversion_formats: string[];
   supported_video_conversion_formats: string[];
+  unsupported_capabilities: UnsupportedCapability[];
+}
+
+/** Fetch `/api/info` once; returns null until loaded (or when unavailable). */
+export function useApiInfo() {
+  const [info, setInfo] = useState<ApiInfoResponse | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    fetch(apiUrl("/api/info"))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: ApiInfoResponse | null) => {
+        if (!cancelled && data) setInfo(data);
+      })
+      .catch(() => {
+        /* backend unavailable; keep null */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return info;
 }
 
 // ── 默认值 ────────────────────────────────────────────────────

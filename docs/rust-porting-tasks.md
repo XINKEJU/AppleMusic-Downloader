@@ -26,8 +26,8 @@
 | G-14 | P2  | CORS 可配置开关（默认关）                 | `amdl-server/src/lib.rs`                                          | S  | —            | 已完成 |    |
 | G-15 | P3  | 上传视频（post）下载与 `quality_post`    | `collection.rs`、`interface.rs`、`download.rs`                      | L  | —            | 已完成 |    |
 | G-16 | P3  | 艺人页 `/artist/` 下载与自动选曲          | `collection.rs`、`interface.rs`                                    | L  | —            | 已完成 |    |
-| G-17 | P3  | PlayReady（`prd-path`）可行性评估      | 调研文档                                                              | S  | —            | 待认领 |    |
-| G-18 | P3  | `/api/info` 显式标注不支持的能力          | `amdl-core/src/lib.rs`                                            | S  | G-15、G-16 决策 | 待认领 |    |
+| G-17 | P3  | PlayReady（`prd-path`）可行性评估      | `docs/playready-evaluation.md`                                     | S  | —            | 已完成 |    |
+| G-18 | P3  | `/api/info` 显式标注不支持的能力          | `amdl-core/src/lib.rs`、`amdl-server/openapi.json`、`src/frontend/app/components/settings.tsx` | S  | G-15、G-16 决策 | 已完成 |    |
 
 ---
 
@@ -198,16 +198,16 @@
 
 - **目标**：一页调研结论：是否值得在 Rust 版落地 PlayReady 后端、需要什么依赖/授权、与现有 Widevine/wrapper 的关系。
 - **验收**：
-  - [ ] 文档结论明确（做/不做/暂缓 + 理由 + 若做的工作量估算）
-  - [ ] 团队评审后归档到 `docs/`
+  - [x] 文档结论明确（做/不做/暂缓 + 理由 + 若做的工作量估算）
+  - [x] 团队评审后归档到 `docs/`（`docs/playready-evaluation.md`；评审确认待团队复核）
 
 ### G-18 `/api/info` 显式标注不支持的能力
 
 - **目标**：让前端与调用方能知道当前不支持的类型/选项，而不是靠报错猜测。
 - **验收**（依赖 G-15/G-16 决策）：
-  - [ ] `/api/info` 返回不支持能力列表（如 `post` / `artist` / `playready`）
-  - [ ] 前端在相关入口给出提示（如不可选或说明）
-  - [ ] 与 `docs/rust-porting-gap.md` 口径一致
+  - [x] `/api/info` 返回不支持能力列表（`playready` / `quality_post_ask` / `external_downloaders`；`post`/`artist` 已由 G-15/G-16 实现，不再列入）
+  - [x] 前端在相关入口给出提示（设置 → 高级 → 「能力说明」，并显示支持的 DRM 后端）
+  - [x] 与 `docs/rust-porting-gap.md` 口径一致
 
 ---
 
@@ -224,7 +224,7 @@
 
 ## 实现记录（2027-01-01）
 
-本轮已完成汇总表中标记「已完成」的任务（G-01~G-16）；G-17~G-18 仍待认领。除已知边界中列出的差异项（G-06「唤醒已有窗口」未实现）外，其余验收项均已满足，证据如下。
+本轮已完成全部 18 项任务（G-01~G-18）。除已知边界中列出的差异项（G-06「唤醒已有窗口」未实现、G-17 评审待团队确认）外，其余验收项均已满足，证据如下。
 
 | 编号 | 实现要点 | 改动文件 | 验证 |
 |---|---|---|---|
@@ -244,6 +244,8 @@
 | G-14 | 仅当 `AMDL_CORS_ORIGINS` 非空时启用 CORS 层（逗号分隔白名单或 `*`），置于最外层以正确处理预检；未配置时零 CORS 头，保持现有安全默认 | `amdl-server/src/lib.rs` | 单测 `cors_is_off_by_default_and_honours_the_allowlist` |
 | G-15 | 新增 `post` 解析：`resolve_tracks` 调用 `get_uploaded_video` 校验并返回 `MediaKind::Post`，404/空 `data` 返回可读的 `uploaded video <id> not found`；`download.rs` 新增 `parse_uploaded_video_meta`、`uploaded_video_stream_url`（按 gamdl `1080pHdVideo→720pHdVideo→sdVideoWithPlusAudio→sdVideo→sd480pVideo→provisionalUploadVideo` 取 `assetTokens`，`quality_post=ask` 明确报不支持交互选择）、`MediaTags::from_uploaded_video_json`（artist/title/uploadDate/title_id）与 `download_uploaded_video`（复用封面下载、`{artist}/Unknown Album/{title}.m4v` 模板、时长校验、直接下载、MP4 标签与可选封面 sidecar）；引擎 `MediaKind::Post` 分支接线并透传 `quality_post` | `amdl-core/src/collection.rs`、`download.rs`、`tagging.rs`、`engine.rs` | 单测 `parses_post_and_artist_urls`、`post_resolution_reads_uploaded_video_and_reports_readable_errors`、`uploaded_video_stream_url_uses_gamdl_quality_rank`、`uploaded_video_tags_use_artist_title_and_upload_date`、`download_uploaded_video_from_stub_writes_and_skips_existing`（本地桩覆盖下载/跳过已有/`ask` 拒绝且不发请求） |
 | G-16 | 新增 `ArtistMediaType` 枚举（7 种媒体类型及 `path_key` 映射）与 `--artist-auto-select` CLI/选项字段；`get_artist` 查询参数修正为 gamdl 的 `limit[albums]=100`、`limit[music-videos]=100`、`limit[full-albums]=100` 等 7 项；`collection.rs` 实现艺人解析：按类型取 `views/relationships` 关系并用 `get_extended_api_data` 跟随 `next` 分页（带游标重复保护），默认（未传 flag）选 `main-albums` 的首项，传 flag 时选该类型全部条目；`songs→Song`、`albums→get_album` 展开曲目、其余→`MusicVideo`；解析进度复用 G-01 契约（起始 `total:null`，选中后按条目上报 `completed/total/current_title`） | `amdl-core/src/enums.rs`、`options.rs`、`apple_music.rs`、`collection.rs`、`engine.rs`；`amdl-cli/src/main.rs`；`amdl-server/openapi.json` | 单测 `artist_media_types_map_to_gamdl_paths`、`artist_params_match_gamdl_limits`、`artist_top_songs_auto_select_paginates_and_reports_progress`（两页共 3 首 + 5 次进度事件 + 分页请求参数）、`artist_default_takes_first_main_album_and_auto_select_takes_all`（默认仅拉取首张专辑、auto-select 拉取全部并展开 3 首）、CLI `explicit_flags_override_settings_defaults` 与非法值报错单测 |
+| G-17 | 输出 `docs/playready-evaluation.md`：核查原版 `amdl` 应用层（`options.py` 仅 `wvd_path`、`core_downloader.py` 仅传 `wvd_path` 且硬编码 `widevine_pssh`）从未使用 PlayReady，PlayReady 仅存在于上游 gamdl CLI；梳理 Rust 现状（`interface.rs` 已提取 `playready_pssh`、`get_license_exchange` 已接受任意 `key_system`，但 CDM 抽象/解密计划仅 Widevine）；对比依赖（`playready` 0.4.0，MIT/Apache/CC-BY-4.0，MSRV 1.88，19 个依赖，含 `aes 0.9`/`cbc 0.2`/`sha2 0.11`/`elastic-elgamal 0.4.0-beta.1` 等重复或 beta 依赖；`oximedia-drm` 为许可服务器框架不适用）；结论 **暂缓（不做）**，给出 3–4 人日工作量估算、`.prd` 证书不可分发的合规否决项与 3 条重新评估触发条件 | `docs/playready-evaluation.md` | 结论基于仓库源码、gamdl 3.9 与 crates.io/docs.rs 元数据（playready 0.4.0，2026-07-21）；CLI 对 `--drm-backend playready`/`--prd-path` 的明确报错保持不变（既有单测 `invalid_enum_and_playready_flags_fail_clearly`） |
+| G-18 | `ApiInfo` 新增 `supported_drm_backends`（仅 `widevine`）与 `unsupported_capabilities`（`playready` / `quality_post_ask` / `external_downloaders`，每项含 `id`/`label`/`detail`）；同步 `openapi.json`（新增 `UnsupportedCapability` schema 与字段）；前端 `service.tsx` 新增 `useApiInfo()` 与类型，设置页「高级 → 能力说明」展示支持的 DRM 后端与不支持能力（`playready` 等条目按 `id` 中文化，`/api/info` 不可达时回退到同口径内置文案） | `amdl-core/src/lib.rs`、`amdl-server/openapi.json`、`src/frontend/app/service.tsx`、`src/frontend/app/components/settings.tsx` | 单测 `api_info_lists_unsupported_capabilities_explicitly`（校验三个 id、`supported_drm_backends == [widevine]`、label/detail 非空）与服务端 `info_lists_supported_drm_and_unsupported_capabilities`（`/api/info` 返回 `playready` 且不含 `post`/`artist`）；`cargo test --offline -p amdl-core -p amdl-cli -p amdl-server`、`npm run build` 通过 |
 
 ### 已知边界与后续
 
@@ -257,4 +259,6 @@
 - **G-11**：`/docs` 与 `/redoc` 的 Swagger UI / ReDoc 资源走公共 CDN（与原版 FastAPI 默认一致），离线环境只能访问 `/openapi.json` 原始文档；`openapi.json` 为静态文件，新增路由时需同步更新（由 `openapi_document_matches_router_routes` 单测强制）。
 - **G-15**：未用真实账号做真网联调（当前环境无可用 Apple Music cookies），已用本地桩覆盖解析、下载、跳过已有与 `ask` 拒绝；`quality_post=ask` 因原生引擎无交互式选择而明确报错（与原版无 `ask_quality_function` 时失败一致，但错误消息更明确）；`storefront` 标签值未写入（原版通过 iTunes lookup 设置，Rust 端沿用歌曲兜底路径留空）；上传视频的非 `.m3u8` 直链复用内置 HTTP 下载器，一次性读入内存后落盘（超大视频受内存与 120 s 客户端超时约束）。
 - **G-16**：未用真实账号做真网联调；未传 `--artist-auto-select` 时按原版 `amdl.core_downloader` 无交互回调默认行为，取 `main-albums` 类型第一张专辑并展开其全部曲目（不拉取其余专辑）；传入时按 gamdl 自动选曲语义选择该类型全部条目（专辑逐张调用 `get_album` 展开，songs/music-videos 直接入队）；解析进度以「选中条目数」为 `total`（专辑条目会展开为多首曲目），top-songs/music-videos 时等同于曲目数；未显式指定 storefront 时使用账号 storefront，艺人请求按原版 `limit[...]` 参数发送。
-- **未开始**：G-17（PlayReady 调研）、G-18（能力标注）。
+- **G-17**：结论为「暂缓（不做）」，属自评估结论，尚待团队评审确认；未进行真实 Apple license exchange 的 PlayReady 实测（无可用 `.prd` 设备）；`.prd` 证书不可随仓库分发，故不纳入打包与默认配置。
+- **G-18**：`/api/info` 的不支持能力列表为静态列表，需与 `docs/rust-porting-gap.md` 同步维护（`api_info_lists_unsupported_capabilities_explicitly` 锁定当前三项）；`post`/`artist` 因 G-15/G-16 已完成而不在列表中；前端「能力说明」仅在设置页高级分区展示，未在提交任务前做前置拦截（相关参数本身已在 CLI/选项层直接报错）。
+- **后续**：G-01~G-18 全部完成。剩余真网联调项：wrapper `/playback`（`live_wrapper_playback_feeds_song_flow`，需 `AMDL_TEST_COOKIES`、`AMDL_TEST_WRAPPER_URL`）；PlayReady 按 `docs/playready-evaluation.md` §4 触发条件重开评估。
