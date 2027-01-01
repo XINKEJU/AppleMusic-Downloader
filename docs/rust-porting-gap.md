@@ -3,7 +3,7 @@
 > 对照基线：原版 Python 实现 `src/amdl/*.py`（约 4350 行）及其依赖的 gamdl 3.9 CLI（`cli_config.py` 共 47 个长选项）
 > 对比对象：`rust/crates/*`（`amdl-core` / `amdl-server` / `amdl-cli` / `amdl-app` 等，约 2.5 万行）
 > 盘点日期：2027-01-01 ｜ 状态：待评审
-> 实现进度（2027-01-01）：P0 全部、P1 全部、P2 的 `syllable-lyrics` 逐字/翻译歌词、`/docs` 与 `/redoc`、SPA 回退、CORS、端口顺延已完成；逐项证据见 `docs/rust-porting-tasks.md`。
+> 实现进度（2027-01-01）：P0 全部、P1 全部、P2 的 `syllable-lyrics` 逐字/翻译歌词、wrapper `/playback` 接入、`/docs` 与 `/redoc`、SPA 回退、CORS、端口顺延已完成；逐项证据见 `docs/rust-porting-tasks.md`。
 
 ## 0. 结论摘要
 

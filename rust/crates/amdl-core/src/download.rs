@@ -203,6 +203,81 @@ fn asset_metadata(webplayback: &Value) -> Option<&Value> {
     metadata.as_object().map(|_| metadata)
 }
 
+/// Playback payloads resolved before tags and stream selection.
+struct PlaybackSources {
+    /// Wrapper-v2 `/playback` payload (catalog tracks, wrapper configured).
+    wrapper: Option<Value>,
+    /// Apple Music webplayback payload (fallback, web codecs, library items).
+    webplayback: Option<Value>,
+}
+
+impl PlaybackSources {
+    /// Asset metadata used for tags: wrapper `/playback` first, then
+    /// `webplayback` (mirrors the patched gamdl `get_media` chain).
+    fn asset_metadata(&self) -> Option<&Value> {
+        self.wrapper
+            .as_ref()
+            .and_then(asset_metadata)
+            .or_else(|| self.webplayback.as_ref().and_then(asset_metadata))
+    }
+}
+
+/// HLS master playlist URL carried by a playback payload.
+fn hls_playlist_url(playback: Option<&Value>) -> Option<&str> {
+    playback?.pointer("/songList/0/hls-playlist-url")?.as_str()
+}
+
+/// Master playlist URL for a music video: `webplayback` first, wrapper
+/// `/playback` as fallback.
+fn music_video_playlist_url<'a>(
+    webplayback: Option<&'a Value>,
+    wrapper: Option<&'a Value>,
+) -> Option<&'a str> {
+    hls_playlist_url(webplayback).or_else(|| hls_playlist_url(wrapper))
+}
+
+/// Fetch wrapper-v2 `/playback` for catalog tracks when a wrapper is
+/// configured. Library items are not addressable by adam id, so they always
+/// use `webplayback`. Errors are swallowed so the caller can fall back.
+async fn wrapper_playback_for(
+    ctx: &DownloadContext,
+    media_id: &str,
+    is_library: bool,
+) -> Option<Value> {
+    match (ctx.wrapper.as_ref(), is_library) {
+        (Some(wrapper), false) => wrapper.get_playback(media_id).await.ok(),
+        _ => None,
+    }
+}
+
+/// Resolve playback payloads for a catalog song.
+///
+/// Mirrors gamdl's `AppleMusicSongInterface.get_media`:
+/// - with a wrapper configured, catalog tracks try `/playback` first;
+/// - `webplayback` is only needed for library items, web (DRM) codecs, or
+///   when `/playback` failed — otherwise wrapper playback is authoritative;
+/// - without a wrapper the legacy path (always `webplayback`) is unchanged.
+async fn fetch_playback_sources(
+    api: &AppleMusicApi,
+    ctx: &DownloadContext,
+    media_id: &str,
+    is_library: bool,
+    codec_is_web: bool,
+) -> PlaybackSources {
+    let wrapper = wrapper_playback_for(ctx, media_id, is_library).await;
+    let needs_webplayback =
+        ctx.wrapper.is_none() || is_library || codec_is_web || wrapper.is_none();
+    let webplayback = if needs_webplayback {
+        api.get_webplayback(media_id, is_library).await.ok()
+    } else {
+        None
+    };
+    PlaybackSources {
+        wrapper,
+        webplayback,
+    }
+}
+
 async fn write_sidecar(path: &Path, data: &[u8]) -> Result<(), ApiError> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -268,16 +343,19 @@ where
     let (song_json, is_library, media_id) = resolve_song_json(api, song_id, req.is_library).await?;
     let meta = parse_song_meta(&song_json)?;
 
-    // webplayback carries both the stream flavours and the localised asset
-    // metadata used for tags (mirrors gamdl's tag source).
-    let webplayback = api.get_webplayback(&media_id, is_library).await.ok();
+    // Playback sources: wrapper `/playback` is preferred for catalog tracks
+    // when configured; `webplayback` covers library items, web codecs and the
+    // fallback path. Both carry stream URLs and the asset metadata used for
+    // tags (mirrors gamdl's `get_media`).
+    let sources =
+        fetch_playback_sources(api, ctx, &media_id, is_library, req.codec.is_web()).await;
 
     // TTML mode prefers Apple Music Sing syllable/localized TTML; all other
     // modes (and failures) use the standard catalog lyrics in the song JSON.
     let lyrics: Option<Lyrics> =
         fetch_song_lyrics(api, &song_json, options.synced_lyrics_format).await;
 
-    let mut tags = match webplayback.as_ref().and_then(asset_metadata) {
+    let mut tags = match sources.asset_metadata() {
         Some(metadata) => MediaTags::from_asset_metadata(metadata, None, &options.template_date),
         None => MediaTags::from_song_json(&song_json, None, &options.template_date),
     };
@@ -377,8 +455,8 @@ where
         &media_id,
         is_library,
         req.codec,
-        webplayback.as_ref(),
-        None,
+        sources.webplayback.as_ref(),
+        sources.wrapper.as_ref(),
     )
     .await?;
 
@@ -608,18 +686,23 @@ where
     }
     let meta = parse_song_meta(&video_json)?;
 
+    // Wrapper `/playback` is the preferred tag source for catalog music
+    // videos (mirrors gamdl's AppleMusicMusicVideoInterface.get_media);
+    // `webplayback` remains the stream-URL source and fallback.
+    let wrapper_playback = wrapper_playback_for(ctx, &media_id, req.is_library).await;
     let webplayback = api.get_webplayback(&media_id, false).await.ok();
-    let mut tags = match webplayback.as_ref().and_then(asset_metadata) {
+    let playback_sources = PlaybackSources {
+        wrapper: wrapper_playback.clone(),
+        webplayback: webplayback.clone(),
+    };
+    let mut tags = match playback_sources.asset_metadata() {
         Some(metadata) => MediaTags::from_asset_metadata(metadata, None, &options.template_date),
         None => MediaTags::from_song_json(&video_json, None, &options.template_date),
     };
     tags.media_type = Some(6);
     tags.lyrics = None;
 
-    let master_url = webplayback
-        .as_ref()
-        .and_then(|wp| wp.pointer("/songList/0/hls-playlist-url"))
-        .and_then(|v| v.as_str())
+    let master_url = music_video_playlist_url(webplayback.as_ref(), wrapper_playback.as_ref())
         .map(str::to_string)
         .ok_or_else(|| {
             ApiError::NotFound(format!("no HLS master URL for music video {media_id}"))
@@ -1161,5 +1244,413 @@ mod tests {
         println!("cover: {} bytes", bytes.len());
         assert!(bytes.len() > 1000);
         assert_eq!(&bytes[..2], &[0xFF, 0xD8], "cover should be JPEG");
+    }
+
+    // ── wrapper `/playback` wiring (G-10) ───────────────────────────────
+
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Minimal HTTP stub that records request lines and answers by path.
+    struct StubServer {
+        base: String,
+        requests: Arc<Mutex<Vec<String>>>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl StubServer {
+        async fn start(routes: Vec<(&str, &str, String)>) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind stub");
+            let addr = listener.local_addr().expect("addr");
+            let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&requests);
+            let routes: Vec<(String, String, String)> = routes
+                .into_iter()
+                .map(|(path, status, body)| (path.to_string(), status.to_string(), body))
+                .collect();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let routes = routes.clone();
+                    let seen = Arc::clone(&seen);
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 2048];
+                        let mut body_start = None;
+                        loop {
+                            let Ok(n) = socket.read(&mut chunk).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            if body_start.is_none() {
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    body_start = Some(pos + 4);
+                                }
+                            }
+                            if let Some(start) = body_start {
+                                let head = String::from_utf8_lossy(&buf[..start]).to_ascii_lowercase();
+                                let content_length = head
+                                    .lines()
+                                    .find_map(|line| line.strip_prefix("content-length:"))
+                                    .and_then(|value| value.trim().parse::<usize>().ok())
+                                    .unwrap_or(0);
+                                if buf.len() >= start + content_length {
+                                    break;
+                                }
+                            }
+                        }
+                        let start = body_start.unwrap_or(buf.len());
+                        let head = String::from_utf8_lossy(&buf[..start]).to_string();
+                        let request_line = head.lines().next().unwrap_or_default().to_string();
+                        let mut parts = request_line.split_whitespace();
+                        let method = parts.next().unwrap_or_default().to_string();
+                        let target = parts.next().unwrap_or_default().to_string();
+                        let path = target.split('?').next().unwrap_or_default().to_string();
+                        seen.lock()
+                            .unwrap()
+                            .push(format!("{method} {target}"));
+                        let (status, body) = routes
+                            .iter()
+                            .find(|(route, _, _)| *route == path)
+                            .map(|(_, status, body)| (status.as_str(), body.clone()))
+                            .unwrap_or(("404 Not Found", "{\"detail\":\"not found\"}".to_string()));
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    });
+                }
+            });
+            Self {
+                base: format!("http://{addr}"),
+                requests,
+                handle,
+            }
+        }
+
+        fn base(&self) -> &str {
+            &self.base
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for StubServer {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    const WRAPPER_ME: &str = r#"{"version":"0.0.2","auth":{"state":"logged_in","music_user_token":"mut","dev_token":"dev"}}"#;
+
+    async fn wrapper_stub(playback_status: &str, playback_body: String) -> StubServer {
+        StubServer::start(vec![
+            ("/me", "200 OK", WRAPPER_ME.to_string()),
+            ("/playback", playback_status, playback_body),
+        ])
+        .await
+    }
+
+    async fn wrapper_ctx(stub: &StubServer) -> DownloadContext {
+        let wrapper = WrapperApi::create(stub.base(), "127.0.0.1", 10020, None, None)
+            .await
+            .expect("wrapper client");
+        DownloadContext {
+            wrapper: Some(Arc::new(wrapper)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn playback_sources_prefer_wrapper_metadata() {
+        let wrapper = json!({"songList": [{"assets": [{"metadata": {"name": "W"}}]}]});
+        let web = json!({"songList": [{"assets": [{"metadata": {"name": "WP"}}]}]});
+
+        let both = PlaybackSources {
+            wrapper: Some(wrapper.clone()),
+            webplayback: Some(web.clone()),
+        };
+        assert_eq!(both.asset_metadata().unwrap()["name"], "W");
+
+        // Wrapper payload without asset metadata falls back to webplayback.
+        let wrapper_no_meta = PlaybackSources {
+            wrapper: Some(json!({"songList": []})),
+            webplayback: Some(web),
+        };
+        assert_eq!(wrapper_no_meta.asset_metadata().unwrap()["name"], "WP");
+
+        let none = PlaybackSources {
+            wrapper: Some(json!({})),
+            webplayback: None,
+        };
+        assert!(none.asset_metadata().is_none());
+    }
+
+    #[test]
+    fn music_video_playlist_url_prefers_webplayback_then_wrapper() {
+        let web = json!({"songList": [{"hls-playlist-url": "http://a/web.m3u8"}]});
+        let wrapper = json!({"songList": [{"hls-playlist-url": "http://a/wrapper.m3u8"}]});
+        assert_eq!(
+            music_video_playlist_url(Some(&web), Some(&wrapper)),
+            Some("http://a/web.m3u8")
+        );
+        assert_eq!(
+            music_video_playlist_url(Some(&json!({"songList": []})), Some(&wrapper)),
+            Some("http://a/wrapper.m3u8")
+        );
+        assert_eq!(music_video_playlist_url(None, Some(&wrapper)), Some("http://a/wrapper.m3u8"));
+        assert_eq!(music_video_playlist_url(None, None), None);
+    }
+
+    #[tokio::test]
+    async fn wrapper_playback_supplies_tags_and_stream_without_webplayback() {
+        let api_stub = StubServer::start(vec![
+            (
+                "/master.m3u8",
+                "200 OK",
+                "#EXTM3U\n\
+                 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio-alac-stereo-44100-16\",NAME=\"songEnhanced\"\n\
+                 #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=900000,CODECS=\"alac\",AUDIO=\"audio-alac-stereo-44100-16\"\n\
+                 alac.m3u8\n"
+                    .to_string(),
+            ),
+            (
+                "/alac.m3u8",
+                "200 OK",
+                "#EXTM3U\n\
+                 #EXT-X-TARGETDURATION:10\n\
+                 #EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://wrapper-key\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n\
+                 #EXTINF:10,\n\
+                 seg.m4s\n"
+                    .to_string(),
+            ),
+            (
+                "/",
+                "200 OK",
+                r#"{"songList":[{"assets":[{"metadata":{"name":"Web Fallback"}}]}]}"#.to_string(),
+            ),
+        ])
+        .await;
+
+        let playback_body = json!({
+            "songList": [{
+                "assets": [{"metadata": {"name": "Wrapper Title", "artistName": "Wrapper Artist"}}],
+                "hls-playlist-url": format!("{}/master.m3u8", api_stub.base()),
+            }]
+        })
+        .to_string();
+        let wrapper_stub = wrapper_stub("200 OK", playback_body).await;
+        let ctx = wrapper_ctx(&wrapper_stub).await;
+        let api = AppleMusicApi::for_test(api_stub.base());
+
+        let sources = fetch_playback_sources(&api, &ctx, "123", false, false).await;
+        assert!(sources.wrapper.is_some(), "wrapper /playback should be used");
+        assert!(
+            sources.webplayback.is_none(),
+            "webplayback must be skipped when wrapper playback succeeded"
+        );
+        assert!(
+            wrapper_stub
+                .requests()
+                .iter()
+                .any(|request| request == "GET /playback?adam_id=123"),
+            "{:?}",
+            wrapper_stub.requests()
+        );
+        assert!(
+            api_stub
+                .requests()
+                .iter()
+                .all(|request| !request.starts_with("POST ")),
+            "no webplayback POST expected: {:?}",
+            api_stub.requests()
+        );
+        assert_eq!(
+            sources.asset_metadata().expect("tag metadata")["name"],
+            "Wrapper Title"
+        );
+
+        // The wrapper payload's hls-playlist-url drives stream selection and
+        // no /v1/play/assets lookup is needed.
+        let stream = get_stream_info(
+            &api,
+            "123",
+            false,
+            SongCodec::Alac,
+            sources.webplayback.as_ref(),
+            sources.wrapper.as_ref(),
+        )
+        .await
+        .expect("stream info from wrapper playback");
+        assert_eq!(stream.codec, "alac");
+        assert_eq!(stream.fairplay_key.as_deref(), Some("skd://wrapper-key"));
+        let api_requests = api_stub.requests();
+        assert!(api_requests.iter().any(|r| r == "GET /master.m3u8"), "{api_requests:?}");
+        assert!(api_requests.iter().any(|r| r == "GET /alac.m3u8"), "{api_requests:?}");
+        assert!(
+            api_requests.iter().all(|r| !r.contains("/v1/play/assets")),
+            "assets endpoint must not be queried when playback carries a master URL"
+        );
+    }
+
+    #[tokio::test]
+    async fn wrapper_playback_failure_falls_back_to_webplayback() {
+        let api_stub = StubServer::start(vec![(
+            "/",
+            "200 OK",
+            r#"{"songList":[{"assets":[{"metadata":{"name":"Web Title"}}]}]}"#.to_string(),
+        )])
+        .await;
+        let wrapper_stub = wrapper_stub("500 Internal Server Error", "{}".to_string()).await;
+        let ctx = wrapper_ctx(&wrapper_stub).await;
+        let api = AppleMusicApi::for_test(api_stub.base());
+
+        let sources = fetch_playback_sources(&api, &ctx, "123", false, false).await;
+        assert!(sources.wrapper.is_none(), "failed /playback must not surface");
+        assert!(sources.webplayback.is_some(), "fallback must fetch webplayback");
+        assert_eq!(
+            sources.asset_metadata().expect("tag metadata")["name"],
+            "Web Title"
+        );
+        assert!(wrapper_stub
+            .requests()
+            .iter()
+            .any(|r| r == "GET /playback?adam_id=123"));
+        assert!(api_stub
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("POST ")));
+    }
+
+    #[tokio::test]
+    async fn missing_wrapper_keeps_webplayback_path() {
+        let api_stub = StubServer::start(vec![(
+            "/",
+            "200 OK",
+            r#"{"songList":[{"assets":[{"metadata":{"name":"Web Title"}}]}]}"#.to_string(),
+        )])
+        .await;
+        let ctx = DownloadContext::default();
+        let api = AppleMusicApi::for_test(api_stub.base());
+
+        let sources = fetch_playback_sources(&api, &ctx, "123", false, false).await;
+        assert!(sources.wrapper.is_none());
+        assert!(sources.webplayback.is_some());
+        assert_eq!(
+            sources.asset_metadata().expect("tag metadata")["name"],
+            "Web Title"
+        );
+    }
+
+    #[tokio::test]
+    async fn web_codecs_keep_fetching_webplayback_with_wrapper() {
+        let api_stub = StubServer::start(vec![(
+            "/",
+            "200 OK",
+            r#"{"songList":[{"assets":[{"metadata":{"name":"Web Title"}}]}]}"#.to_string(),
+        )])
+        .await;
+        let wrapper_stub = wrapper_stub(
+            "200 OK",
+            r#"{"songList":[{"assets":[{"metadata":{"name":"Wrapper Title"}}]}]}"#.to_string(),
+        )
+        .await;
+        let ctx = wrapper_ctx(&wrapper_stub).await;
+        let api = AppleMusicApi::for_test(api_stub.base());
+
+        let sources = fetch_playback_sources(&api, &ctx, "123", false, true).await;
+        assert!(sources.wrapper.is_some());
+        assert!(sources.webplayback.is_some(), "web codecs need webplayback flavors");
+        assert_eq!(
+            sources.asset_metadata().expect("tag metadata")["name"],
+            "Wrapper Title"
+        );
+    }
+
+    #[tokio::test]
+    async fn library_items_skip_wrapper_playback() {
+        let api_stub = StubServer::start(vec![(
+            "/",
+            "200 OK",
+            r#"{"songList":[{"assets":[{"metadata":{"name":"Library Title"}}]}]}"#.to_string(),
+        )])
+        .await;
+        let wrapper_stub = StubServer::start(vec![("/me", "200 OK", WRAPPER_ME.to_string())]).await;
+        let ctx = wrapper_ctx(&wrapper_stub).await;
+        let api = AppleMusicApi::for_test(api_stub.base());
+
+        let sources = fetch_playback_sources(&api, &ctx, "lib-1", true, false).await;
+        assert!(sources.wrapper.is_none());
+        assert!(sources.webplayback.is_some());
+        assert!(
+            wrapper_stub
+                .requests()
+                .iter()
+                .all(|r| !r.contains("/playback")),
+            "library items must not call wrapper /playback: {:?}",
+            wrapper_stub.requests()
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires AMDL_TEST_COOKIES, AMDL_TEST_WRAPPER_URL (wrapper-v2) and live network"]
+    async fn live_wrapper_playback_feeds_song_flow() {
+        let cookies =
+            PathBuf::from(std::env::var("AMDL_TEST_COOKIES").expect("set AMDL_TEST_COOKIES"));
+        let wrapper_url =
+            std::env::var("AMDL_TEST_WRAPPER_URL").expect("set AMDL_TEST_WRAPPER_URL");
+        let api = AppleMusicApi::create_from_netscape_cookies(&cookies, None, "en-US")
+            .await
+            .expect("create from cookies");
+        let wrapper = WrapperApi::create(&wrapper_url, "127.0.0.1", 10020, None, None)
+            .await
+            .expect("wrapper");
+        let ctx = DownloadContext {
+            wrapper: Some(Arc::new(wrapper)),
+            ..Default::default()
+        };
+        let search = api.get_search_results("Jay Chou", 1).await.expect("search");
+        let song_id = search["results"]["songs"]["data"][0]["id"]
+            .as_str()
+            .expect("song id")
+            .to_string();
+
+        let sources = fetch_playback_sources(&api, &ctx, &song_id, false, false).await;
+        let playback = sources.wrapper.expect("wrapper /playback payload");
+        assert!(
+            playback.pointer("/songList/0/assets/0/metadata").is_some(),
+            "wrapper playback must carry asset metadata"
+        );
+        assert!(
+            hls_playlist_url(Some(&playback)).is_some(),
+            "wrapper playback must carry hls-playlist-url"
+        );
+        let stream = get_stream_info(
+            &api,
+            &song_id,
+            false,
+            SongCodec::Alac,
+            sources.webplayback.as_ref(),
+            Some(&playback),
+        )
+        .await
+        .expect("alac stream info from wrapper playback");
+        assert!(stream.stream_url.starts_with("http"));
+        println!(
+            "wrapper playback ok: song={song_id} stream={} fairplay={} widevine={}",
+            stream.codec,
+            stream.fairplay_key.is_some(),
+            stream.widevine_pssh.is_some()
+        );
     }
 }

@@ -54,6 +54,9 @@ pub struct AppleMusicApi {
     /// Base URL for AMP API requests (defaults to [`AMP_API_URL`]; tests
     /// override it to point at a local stub server).
     pub amp_base_url: String,
+    /// Webplayback endpoint (defaults to [`WEBPLAYBACK_URL`]; tests override
+    /// it to point at a local stub server).
+    pub webplayback_url: String,
 }
 
 impl AppleMusicApi {
@@ -198,6 +201,7 @@ impl AppleMusicApi {
             media_user_token,
             account_info,
             amp_base_url: AMP_API_URL.to_string(),
+            webplayback_url: WEBPLAYBACK_URL.to_string(),
         })
     }
 
@@ -629,7 +633,7 @@ impl AppleMusicApi {
 
         let resp = self
             .client
-            .post(WEBPLAYBACK_URL)
+            .post(&self.webplayback_url)
             .json(&body)
             .send()
             .await
@@ -716,6 +720,7 @@ impl AppleMusicApi {
             media_user_token: None,
             account_info: None,
             amp_base_url: base_url.to_string(),
+            webplayback_url: base_url.to_string(),
         }
     }
 }
@@ -752,6 +757,7 @@ mod tests {
             media_user_token: None,
             account_info: None,
             amp_base_url: AMP_API_URL.to_string(),
+            webplayback_url: WEBPLAYBACK_URL.to_string(),
         };
         assert!(!api.active_subscription());
         assert!(api.account_restrictions().is_none());
