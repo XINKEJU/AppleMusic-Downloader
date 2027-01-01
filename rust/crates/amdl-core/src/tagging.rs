@@ -165,6 +165,21 @@ impl MediaTags {
         }
     }
 
+    /// Tags for an uploaded video (`post`), mirroring gamdl's
+    /// `AppleMusicUploadedVideoInterface.get_tags`: artist, upload date,
+    /// title and title id (no album / track fields).
+    pub fn from_uploaded_video_json(metadata: &Value, date_template: &str) -> Self {
+        let attrs = metadata.get("attributes").unwrap_or(&Value::Null);
+        Self {
+            artist: str_val(attrs, "artistName"),
+            date: str_val(attrs, "uploadDate")
+                .and_then(|d| format_date(&d, date_template)),
+            title: str_val(attrs, "name"),
+            title_id: u32_val(metadata, "id"),
+            ..Default::default()
+        }
+    }
+
     /// Fallback when `webplayback` metadata is unavailable: use the catalog
     /// song attributes and the `albums` / `artists` relationships.
     pub fn from_song_json(song_json: &Value, lyrics: Option<String>, date_template: &str) -> Self {

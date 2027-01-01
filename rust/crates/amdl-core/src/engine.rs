@@ -14,8 +14,8 @@ use crate::apple_music::AppleMusicApi;
 use crate::collection::{self, MediaKind, TrackRef};
 use crate::converter;
 use crate::download::{
-    download_music_video, download_song, DownloadContext, DownloadProgress, DownloadRequest,
-    DownloadedSong, MusicVideoRequest,
+    download_music_video, download_song, download_uploaded_video, DownloadContext,
+    DownloadProgress, DownloadRequest, DownloadedSong, MusicVideoRequest, UploadedVideoRequest,
 };
 use crate::enums::{MusicVideoCodec, SongCodec};
 use crate::error::ApiError;
@@ -165,6 +165,14 @@ async fn download_track_once(
                 playlist: track.playlist.as_ref(),
             };
             download_music_video(api, ctx, &track.id, &request, progress_cb).await
+        }
+        MediaKind::Post => {
+            let request = UploadedVideoRequest {
+                quality: options.quality_post,
+                options,
+                playlist: track.playlist.as_ref(),
+            };
+            download_uploaded_video(api, &track.id, &request, progress_cb).await
         }
         other => Err(ApiError::Invalid(format!(
             "unsupported track kind: {}",
@@ -506,8 +514,14 @@ impl DownloadExecutor for NativeExecutor {
             let progress = move |snapshot: serde_json::Value| {
                 parse_reporter.parsing(Some(snapshot));
             };
-            let resolved =
-                collection::resolve_tracks(&api, &info, &log, Some(&progress)).await;
+            let resolved = collection::resolve_tracks_with(
+                &api,
+                &info,
+                &log,
+                Some(&progress),
+                options.artist_auto_select,
+            )
+            .await;
             // Clear the parse-progress snapshot as soon as resolution ends
             // (success or failure) so the UI switches back to download progress.
             reporter.parsing(None);

@@ -24,8 +24,8 @@
 | G-12 | P2  | 非 `/api` 路径回退 `index.html`      | `amdl-server/src/lib.rs`                                          | S  | —            | 已完成 |    |
 | G-13 | P2  | 端口占用自动顺延                        | `amdl-cli/src/main.rs`                                            | S  | —            | 已完成 |    |
 | G-14 | P2  | CORS 可配置开关（默认关）                 | `amdl-server/src/lib.rs`                                          | S  | —            | 已完成 |    |
-| G-15 | P3  | 上传视频（post）下载与 `quality_post`    | `collection.rs`、`interface.rs`、`download.rs`                      | L  | —            | 待认领 |    |
-| G-16 | P3  | 艺人页 `/artist/` 下载与自动选曲          | `collection.rs`、`interface.rs`                                    | L  | —            | 待认领 |    |
+| G-15 | P3  | 上传视频（post）下载与 `quality_post`    | `collection.rs`、`interface.rs`、`download.rs`                      | L  | —            | 已完成 |    |
+| G-16 | P3  | 艺人页 `/artist/` 下载与自动选曲          | `collection.rs`、`interface.rs`                                    | L  | —            | 已完成 |    |
 | G-17 | P3  | PlayReady（`prd-path`）可行性评估      | 调研文档                                                              | S  | —            | 待认领 |    |
 | G-18 | P3  | `/api/info` 显式标注不支持的能力          | `amdl-core/src/lib.rs`                                            | S  | G-15、G-16 决策 | 待认领 |    |
 
@@ -180,19 +180,19 @@
 - **目标**：支持 `post` 类型媒体下载，`quality_post` 生效。
 - **现状**：`collection.rs:407` 对 `MediaKind::Post` 返回 `Invalid`。
 - **验收**：
-  - [ ] 合法 post URL 能解析并下载（含封面/标签，能复用的链路复用）
-  - [ ] `quality_post` 影响清晰度选择
-  - [ ] 无效 URL 报错信息可读
-  - [ ] 如评估后决定放弃，关闭本任务并在 G-18 标注
+  - [x] 合法 post URL 能解析并下载（含封面/标签，能复用的链路复用）
+  - [x] `quality_post` 影响清晰度选择
+  - [x] 无效 URL 报错信息可读
+  - [x] 如评估后决定放弃，关闭本任务并在 G-18 标注
 
 ### G-16 艺人页 `/artist/` 下载与自动选曲
 
 - **目标**：支持 `artist` 类型媒体，含原版 `--artist-auto-select` 行为。
 - **验收**：
-  - [ ] `collection.rs:407` 移除对 Artist 的 `Invalid` 短路并实现解析
-  - [ ] 自动选曲策略与原版一致（无自动选时行为明确）
-  - [ ] 大量曲目时分页/进度（复用 G-01）正常
-  - [ ] 如决定放弃，同 G-15 处理
+  - [x] `collection.rs:407` 移除对 Artist 的 `Invalid` 短路并实现解析
+  - [x] 自动选曲策略与原版一致（无自动选时行为明确）
+  - [x] 大量曲目时分页/进度（复用 G-01）正常
+  - [x] 如决定放弃，同 G-15 处理
 
 ### G-17 PlayReady（`prd-path`）可行性评估
 
@@ -224,7 +224,7 @@
 
 ## 实现记录（2027-01-01）
 
-本轮已完成汇总表中标记「已完成」的任务（G-01~G-14）；G-15~G-18 仍待认领。除已知边界中列出的差异项（G-06「唤醒已有窗口」未实现）外，其余验收项均已满足，证据如下。
+本轮已完成汇总表中标记「已完成」的任务（G-01~G-16）；G-17~G-18 仍待认领。除已知边界中列出的差异项（G-06「唤醒已有窗口」未实现）外，其余验收项均已满足，证据如下。
 
 | 编号 | 实现要点 | 改动文件 | 验证 |
 |---|---|---|---|
@@ -242,6 +242,8 @@
 | G-12 | 静态资源缺失时回退 `index.html`（`ServeDir::fallback(ServeFile)`，保持 200）；新增 `/api/{*rest}` 兜底 JSON 404 | `amdl-server/src/lib.rs` | 单测 `spa_fallback_serves_index_but_unknown_api_stays_json_404` |
 | G-13 | `serve` 未显式指定端口（`--port` 与 `$PORT` 均缺省）时从 8000 起扫描 50 个端口，占用则顺延并记录日志；显式端口（含 `--port 0`）保持原语义 | `amdl-cli/src/main.rs` | 单测 `bind_candidates_only_scan_when_port_is_implicit`；实机占 8000 后自动落 8001 且 `/api/health` 正常 |
 | G-14 | 仅当 `AMDL_CORS_ORIGINS` 非空时启用 CORS 层（逗号分隔白名单或 `*`），置于最外层以正确处理预检；未配置时零 CORS 头，保持现有安全默认 | `amdl-server/src/lib.rs` | 单测 `cors_is_off_by_default_and_honours_the_allowlist` |
+| G-15 | 新增 `post` 解析：`resolve_tracks` 调用 `get_uploaded_video` 校验并返回 `MediaKind::Post`，404/空 `data` 返回可读的 `uploaded video <id> not found`；`download.rs` 新增 `parse_uploaded_video_meta`、`uploaded_video_stream_url`（按 gamdl `1080pHdVideo→720pHdVideo→sdVideoWithPlusAudio→sdVideo→sd480pVideo→provisionalUploadVideo` 取 `assetTokens`，`quality_post=ask` 明确报不支持交互选择）、`MediaTags::from_uploaded_video_json`（artist/title/uploadDate/title_id）与 `download_uploaded_video`（复用封面下载、`{artist}/Unknown Album/{title}.m4v` 模板、时长校验、直接下载、MP4 标签与可选封面 sidecar）；引擎 `MediaKind::Post` 分支接线并透传 `quality_post` | `amdl-core/src/collection.rs`、`download.rs`、`tagging.rs`、`engine.rs` | 单测 `parses_post_and_artist_urls`、`post_resolution_reads_uploaded_video_and_reports_readable_errors`、`uploaded_video_stream_url_uses_gamdl_quality_rank`、`uploaded_video_tags_use_artist_title_and_upload_date`、`download_uploaded_video_from_stub_writes_and_skips_existing`（本地桩覆盖下载/跳过已有/`ask` 拒绝且不发请求） |
+| G-16 | 新增 `ArtistMediaType` 枚举（7 种媒体类型及 `path_key` 映射）与 `--artist-auto-select` CLI/选项字段；`get_artist` 查询参数修正为 gamdl 的 `limit[albums]=100`、`limit[music-videos]=100`、`limit[full-albums]=100` 等 7 项；`collection.rs` 实现艺人解析：按类型取 `views/relationships` 关系并用 `get_extended_api_data` 跟随 `next` 分页（带游标重复保护），默认（未传 flag）选 `main-albums` 的首项，传 flag 时选该类型全部条目；`songs→Song`、`albums→get_album` 展开曲目、其余→`MusicVideo`；解析进度复用 G-01 契约（起始 `total:null`，选中后按条目上报 `completed/total/current_title`） | `amdl-core/src/enums.rs`、`options.rs`、`apple_music.rs`、`collection.rs`、`engine.rs`；`amdl-cli/src/main.rs`；`amdl-server/openapi.json` | 单测 `artist_media_types_map_to_gamdl_paths`、`artist_params_match_gamdl_limits`、`artist_top_songs_auto_select_paginates_and_reports_progress`（两页共 3 首 + 5 次进度事件 + 分页请求参数）、`artist_default_takes_first_main_album_and_auto_select_takes_all`（默认仅拉取首张专辑、auto-select 拉取全部并展开 3 首）、CLI `explicit_flags_override_settings_defaults` 与非法值报错单测 |
 
 ### 已知边界与后续
 
@@ -253,4 +255,6 @@
 - **G-08**：逐字歌词接口用本地桩服务器覆盖请求参数、成功与 404 回退，未用真实账号做真网联调；`hasLyrics` 字段缺失时保持尝试调用并由响应回退兜底。
 - **G-09**：按原版行为仅在 `synced_lyrics_format=ttml` 时请求逐字/翻译接口（LRC/SRT 模式不请求，单测 `resolve_ignores_syllable_in_lrc_and_srt_modes` 锁定）；行文本空白折叠仅作用于非 TTML 输出，TTML 文档保留原结构。
 - **G-11**：`/docs` 与 `/redoc` 的 Swagger UI / ReDoc 资源走公共 CDN（与原版 FastAPI 默认一致），离线环境只能访问 `/openapi.json` 原始文档；`openapi.json` 为静态文件，新增路由时需同步更新（由 `openapi_document_matches_router_routes` 单测强制）。
-- **未开始**：G-15/G-16（post/artist）、G-17（PlayReady 调研）、G-18（能力标注）。
+- **G-15**：未用真实账号做真网联调（当前环境无可用 Apple Music cookies），已用本地桩覆盖解析、下载、跳过已有与 `ask` 拒绝；`quality_post=ask` 因原生引擎无交互式选择而明确报错（与原版无 `ask_quality_function` 时失败一致，但错误消息更明确）；`storefront` 标签值未写入（原版通过 iTunes lookup 设置，Rust 端沿用歌曲兜底路径留空）；上传视频的非 `.m3u8` 直链复用内置 HTTP 下载器，一次性读入内存后落盘（超大视频受内存与 120 s 客户端超时约束）。
+- **G-16**：未用真实账号做真网联调；未传 `--artist-auto-select` 时按原版 `amdl.core_downloader` 无交互回调默认行为，取 `main-albums` 类型第一张专辑并展开其全部曲目（不拉取其余专辑）；传入时按 gamdl 自动选曲语义选择该类型全部条目（专辑逐张调用 `get_album` 展开，songs/music-videos 直接入队）；解析进度以「选中条目数」为 `total`（专辑条目会展开为多首曲目），top-songs/music-videos 时等同于曲目数；未显式指定 storefront 时使用账号 storefront，艺人请求按原版 `limit[...]` 参数发送。
+- **未开始**：G-17（PlayReady 调研）、G-18（能力标注）。

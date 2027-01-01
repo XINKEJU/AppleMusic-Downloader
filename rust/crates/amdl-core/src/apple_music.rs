@@ -404,23 +404,45 @@ impl AppleMusicApi {
         .await
     }
 
+    /// Query parameters for `/v1/catalog/{sf}/artists/{id}`, mirroring
+    /// gamdl's `get_artist` (`limit[<include/view>]=100` per relation).
+    fn artist_query_params(limit: u32) -> Vec<(&'static str, String)> {
+        let mut params: Vec<(&'static str, String)> = vec![
+            ("include", "albums,music-videos".into()),
+            (
+                "views",
+                "full-albums,compilation-albums,live-albums,singles,top-songs".into(),
+            ),
+        ];
+        for key in [
+            "limit[albums]",
+            "limit[music-videos]",
+            "limit[full-albums]",
+            "limit[compilation-albums]",
+            "limit[live-albums]",
+            "limit[singles]",
+            "limit[top-songs]",
+        ] {
+            params.push((key, limit.to_string()));
+        }
+        params
+    }
+
     pub async fn get_artist(&self, artist_id: &str) -> Result<Value, ApiError> {
+        self.get_artist_with_limit(artist_id, 100).await
+    }
+
+    pub async fn get_artist_with_limit(
+        &self,
+        artist_id: &str,
+        limit: u32,
+    ) -> Result<Value, ApiError> {
         let uri = Self::fill_uri(
             ARTIST_URI,
             &[("storefront", &self.storefront), ("artist_id", artist_id)],
         );
-        self.amp_request(
-            &uri,
-            &[
-                ("include", "albums,music-videos".into()),
-                (
-                    "views",
-                    "full-albums,compilation-albums,live-albums,singles,top-songs".into(),
-                ),
-                ("limit", "100".into()),
-            ],
-        )
-        .await
+        self.amp_request(&uri, &Self::artist_query_params(limit))
+            .await
     }
 
     // ── Library ─────────────────────────────────────────────────────────
@@ -570,16 +592,18 @@ impl AppleMusicApi {
         let Some(next_uri) = next_uri else {
             return Ok(None);
         };
-        let href =
-            url::Url::parse(href_uri).map_err(|e| ApiError::Invalid(format!("bad href: {e}")))?;
         let next = url::Url::parse(next_uri)
             .map_err(|e| ApiError::Invalid(format!("bad next uri: {e}")))?;
 
         let mut params: Vec<(String, String)> = Vec::new();
         let mut limit: Option<String> = None;
-        for (k, v) in href.query_pairs() {
-            if k == "limit" {
-                limit = Some(v.to_string());
+        if !href_uri.trim().is_empty() {
+            let href = url::Url::parse(href_uri)
+                .map_err(|e| ApiError::Invalid(format!("bad href: {e}")))?;
+            for (k, v) in href.query_pairs() {
+                if k == "limit" {
+                    limit = Some(v.to_string());
+                }
             }
         }
         if let Some(limit) = limit {
@@ -734,6 +758,28 @@ mod tests {
         let uri =
             AppleMusicApi::fill_uri(SONG_URI, &[("storefront", "us"), ("song_id", "1440833098")]);
         assert_eq!(uri, "/v1/catalog/us/songs/1440833098");
+    }
+
+    #[test]
+    fn artist_params_match_gamdl_limits() {
+        let params = AppleMusicApi::artist_query_params(100);
+        assert!(params.contains(&("include", "albums,music-videos".to_string())));
+        assert!(params.contains(&(
+            "views",
+            "full-albums,compilation-albums,live-albums,singles,top-songs".to_string()
+        )));
+        for key in [
+            "limit[albums]",
+            "limit[music-videos]",
+            "limit[full-albums]",
+            "limit[compilation-albums]",
+            "limit[live-albums]",
+            "limit[singles]",
+            "limit[top-songs]",
+        ] {
+            assert!(params.contains(&(key, "100".to_string())), "missing {key}");
+        }
+        assert!(!params.iter().any(|(k, _)| *k == "limit"));
     }
 
     #[tokio::test]

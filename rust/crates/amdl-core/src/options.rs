@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::converter;
 use crate::enums::{
-    CoverFormat, DownloadMode, MusicVideoCodec, SongCodec, SyncedLyricsFormat, UploadedVideoQuality,
+    ArtistMediaType, CoverFormat, DownloadMode, MusicVideoCodec, SongCodec, SyncedLyricsFormat,
+    UploadedVideoQuality,
 };
 use crate::paths;
 
@@ -77,6 +78,10 @@ pub struct DownloadOptions {
     pub music_video_resolution: Option<u32>,
     #[serde(alias = "quality_uploaded_video")]
     pub quality_post: UploadedVideoQuality,
+    /// Artist page media type (`--artist-auto-select`). When set, every item
+    /// of that media type is selected (gamdl auto-select behaviour); when
+    /// absent the first item of `main-albums` is selected (legacy default).
+    pub artist_auto_select: Option<ArtistMediaType>,
     /// Optional wrapper-v2 overrides (CLI flags / API callers); unset falls
     /// back to `settings.json` and `AMDL_WRAPPER_*` environment variables.
     pub use_wrapper: bool,
@@ -129,6 +134,7 @@ impl Default for DownloadOptions {
             music_video_codec_priority: None,
             music_video_resolution: None,
             quality_post: UploadedVideoQuality::Best,
+            artist_auto_select: None,
             use_wrapper: false,
             wrapper_url: None,
             wrapper_decrypt_host: None,

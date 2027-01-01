@@ -2872,6 +2872,29 @@
             "type": "string",
             "default": "en-US"
           },
+          "quality_post": {
+            "type": "string",
+            "enum": [
+              "best",
+              "ask"
+            ],
+            "default": "best",
+            "description": "Uploaded-video (post) quality; `ask` is rejected by the native engine."
+          },
+          "artist_auto_select": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "main-albums",
+              "compilation-albums",
+              "live-albums",
+              "singles-eps",
+              "all-albums",
+              "top-songs",
+              "music-videos"
+            ],
+            "description": "Artist page media type to auto-select; when omitted the first main album is used."
+          },
           "log_level": {
             "type": "string",
             "enum": [

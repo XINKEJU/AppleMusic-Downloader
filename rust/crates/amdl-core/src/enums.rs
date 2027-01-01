@@ -135,6 +135,32 @@ wire_enum!(UploadedVideoQuality {
     Ask => "ask",
 });
 
+wire_enum!(ArtistMediaType {
+    MainAlbums => "main-albums",
+    CompilationAlbums => "compilation-albums",
+    LiveAlbums => "live-albums",
+    SinglesEps => "singles-eps",
+    AllAlbums => "all-albums",
+    TopSongs => "top-songs",
+    MusicVideos => "music-videos",
+});
+
+impl ArtistMediaType {
+    /// `(relation_key, type_key)` inside an artist payload, mirroring gamdl's
+    /// `ARTIST_AUTO_SELECT_KEY_MAP`.
+    pub fn path_key(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::MainAlbums => ("views", "full-albums"),
+            Self::CompilationAlbums => ("views", "compilation-albums"),
+            Self::LiveAlbums => ("views", "live-albums"),
+            Self::SinglesEps => ("views", "singles"),
+            Self::AllAlbums => ("relationships", "albums"),
+            Self::TopSongs => ("views", "top-songs"),
+            Self::MusicVideos => ("relationships", "music-videos"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +184,22 @@ mod tests {
     fn web_codec_detection() {
         assert!(SongCodec::AacWeb.is_web());
         assert!(!SongCodec::Alac.is_web());
+    }
+
+    #[test]
+    fn artist_media_types_map_to_gamdl_paths() {
+        assert_eq!(ArtistMediaType::from_wire("main-albums"), Some(ArtistMediaType::MainAlbums));
+        assert_eq!(ArtistMediaType::from_wire("singles_eps"), Some(ArtistMediaType::SinglesEps));
+        assert_eq!(ArtistMediaType::from_wire("all_albums"), Some(ArtistMediaType::AllAlbums));
+        assert!(ArtistMediaType::from_wire("nope").is_none());
+        assert_eq!(ArtistMediaType::TopSongs.path_key(), ("views", "top-songs"));
+        assert_eq!(
+            ArtistMediaType::AllAlbums.path_key(),
+            ("relationships", "albums")
+        );
+        assert_eq!(
+            ArtistMediaType::MusicVideos.path_key(),
+            ("relationships", "music-videos")
+        );
     }
 }

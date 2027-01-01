@@ -16,7 +16,8 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 
 use amdl_core::deps;
 use amdl_core::enums::{
-    DownloadMode, MusicVideoCodec, SongCodec, SyncedLyricsFormat, UploadedVideoQuality, WireEnum,
+    ArtistMediaType, DownloadMode, MusicVideoCodec, SongCodec, SyncedLyricsFormat,
+    UploadedVideoQuality, WireEnum,
 };
 use amdl_core::options::DownloadOptions;
 use amdl_core::paths;
@@ -95,6 +96,10 @@ struct DownloadArgs {
     /// Maximum music-video resolution in pixels (e.g. 1080, 2160).
     #[arg(long)]
     music_video_resolution: Option<u32>,
+    /// Artist page media type to auto-select (main-albums, compilation-albums,
+    /// live-albums, singles-eps, all-albums, top-songs, music-videos).
+    #[arg(long)]
+    artist_auto_select: Option<String>,
     /// Path to cookies.txt exported from music.apple.com.
     #[arg(long, visible_alias = "cookies-path")]
     cookies: Option<String>,
@@ -363,6 +368,10 @@ fn apply_download_args(args: &DownloadArgs, options: &mut DownloadOptions) -> an
     }
     if let Some(resolution) = args.music_video_resolution {
         options.music_video_resolution = Some(resolution);
+    }
+    if let Some(raw) = args.artist_auto_select.as_deref() {
+        options.artist_auto_select =
+            Some(parse_enum::<ArtistMediaType>("--artist-auto-select", raw)?);
     }
     if let Some(cookies) = args.cookies.clone() {
         options.cookies_path = cookies;
@@ -727,6 +736,8 @@ mod tests {
             "alac,aac-web",
             "--uploaded-video-quality",
             "ask",
+            "--artist-auto-select",
+            "top-songs",
         ])
         .expect("valid cli");
         let Commands::Download(args) = parsed.command else {
@@ -745,6 +756,7 @@ mod tests {
             Some(vec![SongCodec::Alac, SongCodec::AacWeb])
         );
         assert_eq!(options.quality_post, UploadedVideoQuality::Ask);
+        assert_eq!(options.artist_auto_select, Some(ArtistMediaType::TopSongs));
     }
 
     #[test]
@@ -767,6 +779,8 @@ mod tests {
         let err = parse(&["--cover-size", "10"]);
         // Range validation happens in DownloadOptions::validate, not apply.
         assert!(err.is_ok());
+        let err = parse(&["--artist-auto-select", "everything"]).unwrap_err().to_string();
+        assert!(err.contains("invalid value for --artist-auto-select"), "{err}");
     }
 
     #[test]

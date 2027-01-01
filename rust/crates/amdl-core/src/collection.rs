@@ -9,6 +9,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::apple_music::AppleMusicApi;
+use crate::enums::ArtistMediaType;
 use crate::error::ApiError;
 use crate::template::PlaylistTags;
 
@@ -321,6 +322,138 @@ fn report_parsing(progress: Option<ParseProgress<'_>>, payload: &Value) {
     }
 }
 
+/// Expand an album response into track references, validating `trackCount`.
+fn album_tracks_from_response(
+    response: &Value,
+    album_id: &str,
+    is_library: bool,
+    log: &(dyn Fn(String) + Send + Sync),
+) -> Result<Vec<TrackRef>, ApiError> {
+    let album = response
+        .pointer("/data/0")
+        .ok_or_else(|| ApiError::Invalid(format!("album {album_id} not found in response")))?;
+    let tracks = tracks_from_meta(album);
+    if tracks.is_empty() {
+        return Err(ApiError::Invalid(format!("album {album_id} has no tracks")));
+    }
+    if let Some(expected) = track_count(album) {
+        if tracks.len() != expected {
+            return Err(ApiError::Invalid(format!(
+                "album {album_id} track count mismatch: loaded {} of {expected}",
+                tracks.len()
+            )));
+        }
+    }
+    log(format!(
+        "Album \"{}\": {} track(s)",
+        album
+            .pointer("/attributes/name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(album_id),
+        tracks.len()
+    ));
+    Ok(tracks
+        .into_iter()
+        .filter_map(|track| {
+            let id = track.get("id").and_then(|v| v.as_str())?.to_string();
+            Some(TrackRef {
+                id,
+                kind: track_kind(&track),
+                is_library,
+                playlist: None,
+                metadata: Some(track),
+            })
+        })
+        .collect())
+}
+
+/// Follow `next` links on an artist relation/view, appending every page.
+async fn collect_artist_items(
+    api: &AppleMusicApi,
+    artist: &Value,
+    media_type: ArtistMediaType,
+    artist_id: &str,
+    log: &(dyn Fn(String) + Send + Sync),
+) -> Result<Vec<Value>, ApiError> {
+    let (relation_key, type_key) = media_type.path_key();
+    let relation = artist
+        .get(relation_key)
+        .and_then(|r| r.get(type_key))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let mut items: Vec<Value> = relation
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if items.is_empty() {
+        return Err(ApiError::Invalid(format!(
+            "artist {artist_id} has no items for media type \"{}\"",
+            media_type.as_str()
+        )));
+    }
+    log(format!(
+        "Artist \"{artist_id}\": first page has {} item(s) for {}",
+        items.len(),
+        media_type.as_str()
+    ));
+
+    let href_uri = relation
+        .get("href")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut next_uri = relation
+        .get("next")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut pages = 1usize;
+    while let Some(uri) = next_uri.take() {
+        if !seen.insert(uri.clone()) {
+            return Err(ApiError::Invalid(format!(
+                "artist pagination cursor repeated: {uri}"
+            )));
+        }
+        let page = api
+            .get_extended_api_data(Some(&uri), &href_uri)
+            .await?
+            .ok_or_else(|| {
+                ApiError::Invalid(format!("artist pagination returned no data for {uri}"))
+            })?;
+        let page_items = page
+            .get("data")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        items.extend(page_items);
+        pages += 1;
+        next_uri = page
+            .get("next")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        log(format!(
+            "Artist \"{artist_id}\": loaded page {pages}, {} item(s) so far",
+            items.len()
+        ));
+    }
+    log(format!(
+        "Artist \"{artist_id}\": pagination complete, {} item(s) loaded after {pages} page(s) for {}",
+        items.len(),
+        media_type.as_str()
+    ));
+    Ok(items)
+}
+
+/// Item title used in parse-progress snapshots.
+fn item_title(item: &Value, fallback: &str) -> String {
+    item.pointer("/attributes/name")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
 /// Materialise a playlist's track list while reporting parse progress.
 /// Split out from [`resolve_tracks`] so the progress contract can be tested
 /// without network access.
@@ -374,6 +507,25 @@ pub async fn resolve_tracks(
     log: &(dyn Fn(String) + Send + Sync),
     progress: Option<ParseProgress<'_>>,
 ) -> Result<Vec<TrackRef>, ApiError> {
+    resolve_tracks_with(api, info, log, progress, None).await
+}
+
+/// Like [`resolve_tracks`] but carries the `--artist-auto-select` media type
+/// for `artist` URLs.
+///
+/// Artist selection mirrors the original implementations:
+/// - with `artist_auto_select = Some(type)`: use that media type and select
+///   every item it returns (gamdl CLI auto-select);
+/// - with `None`: use `main-albums` and select only the first item (the
+///   non-interactive default of `amdl.core_downloader`, which passes no
+///   artist prompt callbacks).
+pub async fn resolve_tracks_with(
+    api: &AppleMusicApi,
+    info: &UrlInfo,
+    log: &(dyn Fn(String) + Send + Sync),
+    progress: Option<ParseProgress<'_>>,
+    artist_auto_select: Option<ArtistMediaType>,
+) -> Result<Vec<TrackRef>, ApiError> {
     match info.kind {
         MediaKind::Song => Ok(vec![TrackRef {
             id: info.id.clone(),
@@ -395,46 +547,7 @@ pub async fn resolve_tracks(
             } else {
                 api.get_album(&info.id).await?
             };
-            let album = response.pointer("/data/0").ok_or_else(|| {
-                ApiError::Invalid(format!("album {} not found in response", info.id))
-            })?;
-            let tracks = tracks_from_meta(album);
-            if tracks.is_empty() {
-                return Err(ApiError::Invalid(format!(
-                    "album {} has no tracks",
-                    info.id
-                )));
-            }
-            if let Some(expected) = track_count(album) {
-                if tracks.len() != expected {
-                    return Err(ApiError::Invalid(format!(
-                        "album {} track count mismatch: loaded {} of {expected}",
-                        info.id,
-                        tracks.len()
-                    )));
-                }
-            }
-            log(format!(
-                "Album \"{}\": {} track(s)",
-                album
-                    .pointer("/attributes/name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&info.id),
-                tracks.len()
-            ));
-            Ok(tracks
-                .into_iter()
-                .filter_map(|track| {
-                    let id = track.get("id").and_then(|v| v.as_str())?.to_string();
-                    Some(TrackRef {
-                        id,
-                        kind: track_kind(&track),
-                        is_library: info.is_library,
-                        playlist: None,
-                        metadata: Some(track),
-                    })
-                })
-                .collect())
+            album_tracks_from_response(&response, &info.id, info.is_library, log)
         }
         MediaKind::Playlist => {
             report_parsing(progress, &serde_json::json!({"completed": 0, "total": null, "current_title": ""}));
@@ -456,11 +569,126 @@ pub async fn resolve_tracks(
                 progress,
             ))
         }
-        MediaKind::Artist | MediaKind::Post => Err(ApiError::Invalid(format!(
-            "{} URLs are not supported by the native engine yet: {}",
-            info.kind.as_str(),
-            info.id
-        ))),
+        MediaKind::Post => {
+            let response = api.get_uploaded_video(&info.id).await.map_err(|err| match err {
+                ApiError::Status { status: 404, .. } => ApiError::NotFound(format!(
+                    "uploaded video {} not found (it may have been deleted or is unavailable in this storefront)",
+                    info.id
+                )),
+                other => other,
+            })?;
+            let data = response.pointer("/data/0").cloned().ok_or_else(|| {
+                ApiError::NotFound(format!(
+                    "uploaded video {} not found (it may have been deleted or is unavailable in this storefront)",
+                    info.id
+                ))
+            })?;
+            let title = item_title(&data, &info.id);
+            log(format!("Post \"{title}\": uploaded video {}", info.id));
+            Ok(vec![TrackRef {
+                id: info.id.clone(),
+                kind: MediaKind::Post,
+                is_library: false,
+                playlist: None,
+                metadata: Some(data),
+            }])
+        }
+        MediaKind::Artist => {
+            report_parsing(progress, &serde_json::json!({"completed": 0, "total": null, "current_title": ""}));
+            let response = api.get_artist(&info.id).await.map_err(|err| match err {
+                ApiError::Status { status: 404, .. } => ApiError::NotFound(format!(
+                    "artist {} not found (check the URL or storefront)",
+                    info.id
+                )),
+                other => other,
+            })?;
+            let artist = response
+                .pointer("/data/0")
+                .cloned()
+                .ok_or_else(|| ApiError::NotFound(format!("artist {} not found in response", info.id)))?;
+            let artist_name = item_title(&artist, &info.id);
+            let media_type = artist_auto_select.unwrap_or(ArtistMediaType::MainAlbums);
+            log(format!(
+                "Artist \"{artist_name}\": media type \"{}\" ({})",
+                media_type.as_str(),
+                if artist_auto_select.is_some() {
+                    "auto-select"
+                } else {
+                    "default first item"
+                }
+            ));
+            let items =
+                collect_artist_items(api, &artist, media_type, &info.id, log).await?;
+            let total = if artist_auto_select.is_some() {
+                items.len()
+            } else {
+                1
+            };
+            let selected: Vec<Value> = if artist_auto_select.is_some() {
+                items
+            } else {
+                items.into_iter().take(1).collect()
+            };
+            report_parsing(
+                progress,
+                &serde_json::json!({"completed": 0, "total": total, "current_title": ""}),
+            );
+            let mut resolved: Vec<TrackRef> = Vec::new();
+            let mut processed = 0usize;
+            for item in &selected {
+                let item_id = item.get("id").and_then(|v| v.as_str()).ok_or_else(|| {
+                    ApiError::Invalid(format!("artist item is missing an id: {item}"))
+                })?;
+                let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                let title = item_title(item, item_id);
+                match item_type {
+                    "songs" | "library-songs" => resolved.push(TrackRef {
+                        id: item_id.to_string(),
+                        kind: MediaKind::Song,
+                        is_library: false,
+                        playlist: None,
+                        metadata: Some(item.clone()),
+                    }),
+                    "albums" | "library-albums" => {
+                        let album_response = api.get_album(item_id).await?;
+                        let mut tracks = album_tracks_from_response(
+                            &album_response,
+                            item_id,
+                            false,
+                            log,
+                        )?;
+                        resolved.append(&mut tracks);
+                    }
+                    _ => resolved.push(TrackRef {
+                        id: item_id.to_string(),
+                        kind: MediaKind::MusicVideo,
+                        is_library: false,
+                        playlist: None,
+                        metadata: Some(item.clone()),
+                    }),
+                }
+                processed += 1;
+                report_parsing(
+                    progress,
+                    &serde_json::json!({
+                        "completed": processed,
+                        "total": total,
+                        "current_title": title,
+                    }),
+                );
+            }
+            if resolved.is_empty() {
+                return Err(ApiError::Invalid(format!(
+                    "artist {} resolved to no tracks",
+                    info.id
+                )));
+            }
+            log(format!(
+                "Artist \"{artist_name}\": {total} item(s) -> {} track(s)",
+                resolved.len()
+            ));
+            Ok(resolved)
+        }
     }
 }
 
@@ -644,6 +872,311 @@ mod tests {
         }
         assert_eq!(events[3]["current_title"], "Three");
         assert!(tracks.iter().all(|t| t.is_library));
+    }
+
+    #[test]
+    fn parses_post_and_artist_urls() {
+        let info = parse_url("https://music.apple.com/us/post/my-video/123456789").unwrap();
+        assert_eq!(info.kind, MediaKind::Post);
+        assert_eq!(info.id, "123456789");
+
+        let info =
+            parse_url("https://music.apple.com/cn/artist/%E5%91%A8%E6%9D%B0%E4%BC%A6/36854")
+                .unwrap();
+        assert_eq!(info.kind, MediaKind::Artist);
+        assert_eq!(info.id, "36854");
+    }
+
+    struct StubServer {
+        base: String,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl StubServer {
+        async fn start(routes: Vec<(&str, String)>) -> Self {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use tokio::net::TcpListener;
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind stub");
+            let addr = listener.local_addr().expect("addr");
+            let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = std::sync::Arc::clone(&requests);
+            let routes: Vec<(String, String)> = routes
+                .into_iter()
+                .map(|(path, body)| (path.to_string(), body))
+                .collect();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let routes = routes.clone();
+                    let seen = std::sync::Arc::clone(&seen);
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 1024];
+                        loop {
+                            let Ok(n) = socket.read(&mut chunk).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        let head = String::from_utf8_lossy(&buf).to_string();
+                        let request_line = head.lines().next().unwrap_or_default().to_string();
+                        let mut parts = request_line.split_whitespace();
+                        let method = parts.next().unwrap_or_default().to_string();
+                        let target = parts.next().unwrap_or_default().to_string();
+                        let path = target.split('?').next().unwrap_or_default().to_string();
+                        seen.lock().unwrap().push(format!("{method} {target}"));
+                        let body = routes
+                            .iter()
+                            .find(|(route, _)| *route == path)
+                            .map(|(_, body)| body.clone());
+                        let (status, body) = match body {
+                            Some(body) => ("200 OK", body),
+                            None => ("404 Not Found", r#"{"errors":[{"title":"not found"}]}"#.into()),
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    });
+                }
+            });
+            Self {
+                base: format!("http://{addr}"),
+                requests,
+                handle,
+            }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for StubServer {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn post_resolution_reads_uploaded_video_and_reports_readable_errors() {
+        let stub = StubServer::start(vec![
+            (
+                "/v1/catalog/us/uploaded-videos/111",
+                json!({
+                    "data": [{
+                        "id": "111",
+                        "type": "uploaded-videos",
+                        "attributes": {
+                            "name": "My Post",
+                            "artistName": "Uploader",
+                            "playParams": {"id": "111"}
+                        }
+                    }]
+                })
+                .to_string(),
+            ),
+            ("/v1/catalog/us/uploaded-videos/222", r#"{"data": []}"#.into()),
+        ])
+        .await;
+        let api = AppleMusicApi::for_test(&stub.base);
+        let log = |_: String| {};
+
+        let info = parse_url("https://music.apple.com/us/post/whatever/111").unwrap();
+        let tracks = resolve_tracks(&api, &info, &log, None).await.expect("post resolves");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].kind, MediaKind::Post);
+        assert_eq!(tracks[0].id, "111");
+        assert_eq!(tracks[0].title(), "My Post");
+
+        let info = parse_url("https://music.apple.com/us/post/whatever/222").unwrap();
+        let err = resolve_tracks(&api, &info, &log, None)
+            .await
+            .err()
+            .expect("empty data must fail");
+        assert!(
+            err.to_string().contains("uploaded video 222 not found"),
+            "{err}"
+        );
+
+        let info = parse_url("https://music.apple.com/us/post/whatever/999").unwrap();
+        let err = resolve_tracks(&api, &info, &log, None)
+            .await
+            .err()
+            .expect("404 must fail");
+        assert!(
+            err.to_string().contains("uploaded video 999 not found"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn artist_top_songs_auto_select_paginates_and_reports_progress() {
+        let stub = StubServer::start(vec![
+            (
+                "/v1/catalog/us/artists/42",
+                json!({
+                    "data": [{
+                        "id": "42",
+                        "attributes": {"name": "Test Artist"},
+                        "views": {"top-songs": {
+                            "data": [{"id": "s1", "type": "songs", "attributes": {"name": "Song 1"}}],
+                            "next": "http://stub.local/v1/catalog/us/artists/42/views/top-songs?offset=1",
+                            "href": "http://stub.local/v1/catalog/us/artists/42/views/top-songs?limit=2"
+                        }}
+                    }]
+                })
+                .to_string(),
+            ),
+            (
+                "/v1/catalog/us/artists/42/views/top-songs",
+                json!({
+                    "data": [
+                        {"id": "s2", "type": "songs", "attributes": {"name": "Song 2"}},
+                        {"id": "s3", "type": "songs", "attributes": {"name": "Song 3"}}
+                    ]
+                })
+                .to_string(),
+            ),
+        ])
+        .await;
+        let api = AppleMusicApi::for_test(&stub.base);
+        let info = parse_url("https://music.apple.com/us/artist/test/42").unwrap();
+        let events: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+        let report = |payload: Value| events.lock().unwrap().push(payload);
+        let tracks = resolve_tracks_with(
+            &api,
+            &info,
+            &|_: String| {},
+            Some(&report),
+            Some(ArtistMediaType::TopSongs),
+        )
+        .await
+        .expect("artist top songs");
+        assert_eq!(
+            tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["s1", "s2", "s3"]
+        );
+        assert!(tracks.iter().all(|t| t.kind == MediaKind::Song));
+
+        let events = events.into_inner().unwrap();
+        assert_eq!(events.len(), 5, "{events:?}");
+        assert_eq!(events[0]["total"], Value::Null);
+        assert_eq!(events[1]["completed"], 0);
+        assert_eq!(events[1]["total"], 3);
+        for (i, event) in events.iter().skip(2).enumerate() {
+            assert_eq!(event["completed"], (i + 1) as u64);
+            assert_eq!(event["total"], 3);
+        }
+        assert_eq!(events[4]["current_title"], "Song 3");
+
+        let requests = stub.requests();
+        assert!(
+            requests.iter().any(|r| r.starts_with("GET /v1/catalog/us/artists/42?")),
+            "{requests:?}"
+        );
+        let page = requests
+            .iter()
+            .find(|r| r.starts_with("GET /v1/catalog/us/artists/42/views/top-songs?"))
+            .expect("pagination request");
+        assert!(page.contains("offset=1"), "{page}");
+        assert!(page.contains("limit=2"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn artist_default_takes_first_main_album_and_auto_select_takes_all() {
+        let stub = StubServer::start(vec![
+            (
+                "/v1/catalog/us/artists/77",
+                json!({
+                    "data": [{
+                        "id": "77",
+                        "attributes": {"name": "Album Artist"},
+                        "views": {"full-albums": {"data": [
+                            {"id": "a1", "type": "albums", "attributes": {"name": "Album One"}},
+                            {"id": "a2", "type": "albums", "attributes": {"name": "Album Two"}}
+                        ]}}
+                    }]
+                })
+                .to_string(),
+            ),
+            (
+                "/v1/catalog/us/albums/a1",
+                json!({
+                    "data": [{
+                        "id": "a1",
+                        "attributes": {"name": "Album One", "trackCount": 2},
+                        "relationships": {"tracks": {"data": [
+                            {"id": "t1", "type": "songs", "attributes": {"name": "Track 1"}},
+                            {"id": "t2", "type": "songs", "attributes": {"name": "Track 2"}}
+                        ]}}
+                    }]
+                })
+                .to_string(),
+            ),
+            (
+                "/v1/catalog/us/albums/a2",
+                json!({
+                    "data": [{
+                        "id": "a2",
+                        "attributes": {"name": "Album Two", "trackCount": 1},
+                        "relationships": {"tracks": {"data": [
+                            {"id": "t3", "type": "songs", "attributes": {"name": "Track 3"}}
+                        ]}}
+                    }]
+                })
+                .to_string(),
+            ),
+        ])
+        .await;
+        let api = AppleMusicApi::for_test(&stub.base);
+        let info = parse_url("https://music.apple.com/us/artist/test/77").unwrap();
+        let log = |_: String| {};
+
+        let tracks = resolve_tracks(&api, &info, &log, None)
+            .await
+            .expect("default artist selection");
+        assert_eq!(
+            tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t1", "t2"]
+        );
+
+        let events: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+        let report = |payload: Value| events.lock().unwrap().push(payload);
+        let tracks = resolve_tracks_with(
+            &api,
+            &info,
+            &log,
+            Some(&report),
+            Some(ArtistMediaType::MainAlbums),
+        )
+        .await
+        .expect("all main albums");
+        assert_eq!(
+            tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t1", "t2", "t3"]
+        );
+        let events = events.into_inner().unwrap();
+        assert_eq!(events.len(), 4, "{events:?}");
+        assert_eq!(events[1]["total"], 2);
+        assert_eq!(events[2]["completed"], 1);
+        assert_eq!(events[3]["completed"], 2);
+        assert_eq!(events[3]["current_title"], "Album Two");
+
+        let requests = stub.requests();
+        assert!(requests.iter().any(|r| r.starts_with("GET /v1/catalog/us/albums/a1?")));
+        assert!(requests.iter().any(|r| r.starts_with("GET /v1/catalog/us/albums/a2?")));
     }
 
     #[test]

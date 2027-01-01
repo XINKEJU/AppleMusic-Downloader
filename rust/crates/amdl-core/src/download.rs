@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::apple_music::AppleMusicApi;
 use crate::cover;
 use crate::duration::{self, DurationVerdict};
-use crate::enums::{MusicVideoCodec, SongCodec};
+use crate::enums::{MusicVideoCodec, SongCodec, UploadedVideoQuality};
 use crate::error::ApiError;
 use crate::hls::{self, HlsProgress};
 use crate::interface::{
@@ -158,6 +158,24 @@ pub struct MusicVideoRequest<'a> {
     pub is_library: bool,
     pub playlist: Option<&'a PlaylistTags>,
 }
+
+/// Per-uploaded-video (`post`) parameters.
+pub struct UploadedVideoRequest<'a> {
+    pub quality: UploadedVideoQuality,
+    pub options: &'a DownloadOptions,
+    pub playlist: Option<&'a PlaylistTags>,
+}
+
+/// Uploaded-video quality order, mirroring gamdl's
+/// `UPLOADED_VIDEO_QUALITY_RANK`.
+pub const UPLOADED_VIDEO_QUALITY_RANK: &[&str] = &[
+    "1080pHdVideo",
+    "720pHdVideo",
+    "sdVideoWithPlusAudio",
+    "sdVideo",
+    "sd480pVideo",
+    "provisionalUploadVideo",
+];
 
 /// Progress snapshot handed to the engine for `item_progress` broadcasts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -630,6 +648,253 @@ where
         segments: summary.segments,
         bytes,
         synced_lyrics_path,
+        cover_path,
+        skipped_existing: false,
+        lyrics_only: false,
+    })
+}
+
+fn is_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+    }
+}
+
+/// Pick the stream URL from `attributes.assetTokens` using gamdl's quality
+/// rank. `quality_post = ask` needs an interactive prompt, which the native
+/// engine does not provide, so it fails with an explicit message.
+pub fn uploaded_video_stream_url(
+    metadata: &Value,
+    video_id: &str,
+    quality: UploadedVideoQuality,
+) -> Result<String, ApiError> {
+    if quality == UploadedVideoQuality::Ask {
+        return Err(ApiError::Invalid(
+            "uploaded video quality `ask` requires interactive selection, which the native engine does not support; use `best`"
+                .into(),
+        ));
+    }
+    let tokens = metadata
+        .pointer("/attributes/assetTokens")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| {
+            ApiError::Invalid(format!(
+                "uploaded video {video_id} has no assetTokens in its metadata"
+            ))
+        })?;
+    for quality_key in UPLOADED_VIDEO_QUALITY_RANK {
+        if let Some(url) = tokens
+            .get(*quality_key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(url.to_string());
+        }
+    }
+    Err(ApiError::NotFound(format!(
+        "no downloadable format available for uploaded video {video_id}"
+    )))
+}
+
+/// Extract the fields we need from a `/v1/catalog/{sf}/uploaded-videos/{id}`
+/// payload.
+pub fn parse_uploaded_video_meta(video_json: &Value, video_id: &str) -> Result<SongMeta, ApiError> {
+    let data = video_json
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| a.first())
+        .ok_or_else(|| {
+            ApiError::NotFound(format!(
+                "uploaded video {video_id} not found (it may have been deleted or is unavailable in this storefront)"
+            ))
+        })?;
+    let attrs = data
+        .get("attributes")
+        .ok_or_else(|| ApiError::Invalid("uploaded video response has no attributes".into()))?;
+    let str_field = |key: &str| -> String {
+        attrs
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let artist = str_field("artistName");
+    let artwork_url = attrs
+        .get("artwork")
+        .and_then(|a| a.get("url"))
+        .and_then(|u| u.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|u| u.to_string());
+    Ok(SongMeta {
+        id: data
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(video_id)
+            .to_string(),
+        title: str_field("name"),
+        artist: artist.clone(),
+        album_artist: artist,
+        album: String::new(),
+        track_number: 0,
+        disc_number: 1,
+        disc_total: 1,
+        release_date: attrs
+            .get("uploadDate")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        isrc: None,
+        artwork_url,
+    })
+}
+
+/// Download one uploaded video (`post`): metadata, cover/tags, direct stream
+/// download and MP4 tagging. Streams are DRM-free and named `.m4v`;
+/// `quality_post` selects the rendition from `assetTokens`.
+pub async fn download_uploaded_video<F>(
+    api: &AppleMusicApi,
+    video_id: &str,
+    req: &UploadedVideoRequest<'_>,
+    on_progress: F,
+) -> Result<DownloadedSong, ApiError>
+where
+    F: Fn(DownloadProgress) + Send + Sync,
+{
+    let options = req.options;
+    if req.quality == UploadedVideoQuality::Ask {
+        return Err(ApiError::Invalid(
+            "uploaded video quality `ask` requires interactive selection, which the native engine does not support; use `best`"
+                .into(),
+        ));
+    }
+    let video_json = api.get_uploaded_video(video_id).await.map_err(|err| match err {
+        ApiError::Status { status: 404, .. } => ApiError::NotFound(format!(
+            "uploaded video {video_id} not found (it may have been deleted or is unavailable in this storefront)"
+        )),
+        other => other,
+    })?;
+    let data = video_json
+        .pointer("/data/0")
+        .ok_or_else(|| {
+            ApiError::NotFound(format!(
+                "uploaded video {video_id} not found (it may have been deleted or is unavailable in this storefront)"
+            ))
+        })?;
+    let streamable = data
+        .pointer("/attributes/playParams")
+        .map(is_truthy)
+        .unwrap_or(false);
+    if !streamable {
+        return Err(ApiError::Invalid(format!(
+            "uploaded video {video_id} is not streamable (no playParams)"
+        )));
+    }
+    let meta = parse_uploaded_video_meta(&video_json, video_id)?;
+    let stream_url = uploaded_video_stream_url(data, video_id, req.quality)?;
+    let tags = MediaTags::from_uploaded_video_json(data, &options.template_date);
+
+    let output_root = options.output_root();
+    let final_path =
+        template::final_path_with_ext(&output_root, &tags, req.playlist, options, ".m4v");
+    if let Some(parent) = final_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    if final_path.exists() && !options.overwrite {
+        let expected = duration::expected_duration_seconds(&video_json);
+        let ffprobe = duration::resolve_ffprobe(&options.ffmpeg_path);
+        match duration::validate_media_duration(&final_path, expected, &ffprobe).await {
+            DurationVerdict::Verified(_) => {
+                let bytes = tokio::fs::metadata(&final_path).await?.len();
+                return Ok(DownloadedSong {
+                    path: final_path,
+                    meta,
+                    codec: "uploaded-video".into(),
+                    segments: 0,
+                    bytes,
+                    synced_lyrics_path: None,
+                    cover_path: None,
+                    skipped_existing: true,
+                    lyrics_only: false,
+                });
+            }
+            DurationVerdict::Mismatch { .. } => {
+                let _ = tokio::fs::remove_file(&final_path).await;
+            }
+            DurationVerdict::Unverifiable(message) => {
+                return Err(ApiError::Invalid(format!(
+                    "existing \"{}\" cannot be verified; not treating it as successful: {message}",
+                    final_path.display()
+                )));
+            }
+        }
+    }
+
+    // Cover art (embedded + optional sidecar), failures never fail download.
+    let cover_art = match meta.artwork_url.as_deref() {
+        Some(template_url) if !template_url.is_empty() => {
+            let url = cover::cover_url(template_url, options.cover_size, options.cover_format);
+            match cover::fetch_cover(api, &url).await {
+                Ok(Some(bytes)) => Some(CoverArt {
+                    bytes,
+                    format: options.cover_format,
+                }),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let mut cover_path = None;
+    if options.save_cover {
+        if let Some(art) = cover_art.as_ref() {
+            let path = template::cover_path(&final_path, art.extension());
+            if options.overwrite || !path.exists() {
+                write_sidecar(&path, &art.bytes).await?;
+            }
+            cover_path = Some(path);
+        }
+    }
+
+    let staging = final_path.with_extension("m4v.part");
+    let progress = Arc::new(on_progress);
+    let progress_title = tags.title.clone().unwrap_or_else(|| meta.title.clone());
+    let progress_cb = {
+        let progress = Arc::clone(&progress);
+        let title = progress_title.clone();
+        move |p: HlsProgress| {
+            progress(DownloadProgress {
+                title: title.clone(),
+                completed_segments: p.completed_segments,
+                total_segments: p.total_segments,
+                downloaded_bytes: p.downloaded_bytes,
+                total_bytes: p.total_bytes,
+            })
+        }
+    };
+    let summary = hls::download_stream(api.client(), &stream_url, &staging, 1, progress_cb).await?;
+    tokio::fs::rename(&staging, &final_path).await?;
+
+    let atoms = tags.to_atoms(cover_art.as_ref(), options.exclude_tags.as_deref());
+    if !atoms.is_empty() {
+        let path_clone = final_path.clone();
+        tokio::task::spawn_blocking(move || amdl_mux::apply_tags(&path_clone, &atoms))
+            .await
+            .map_err(|e| ApiError::Invalid(format!("tag task panicked: {e}")))?
+            .map_err(|e| ApiError::Invalid(format!("tagging failed: {e}")))?;
+    }
+
+    let bytes = tokio::fs::metadata(&final_path).await?.len();
+    Ok(DownloadedSong {
+        path: final_path,
+        meta,
+        codec: "uploaded-video".into(),
+        segments: summary.segments,
+        bytes,
+        synced_lyrics_path: None,
         cover_path,
         skipped_existing: false,
         lyrics_only: false,
@@ -1600,6 +1865,169 @@ mod tests {
             "library items must not call wrapper /playback: {:?}",
             wrapper_stub.requests()
         );
+    }
+
+    #[test]
+    fn uploaded_video_stream_url_uses_gamdl_quality_rank() {
+        let meta = json!({
+            "id": "111",
+            "attributes": {"assetTokens": {
+                "720pHdVideo": "http://x/720.m4v",
+                "sd480pVideo": "http://x/480.m4v",
+                "provisionalUploadVideo": "http://x/prov.m4v"
+            }}
+        });
+        assert_eq!(
+            uploaded_video_stream_url(&meta, "111", UploadedVideoQuality::Best).unwrap(),
+            "http://x/720.m4v"
+        );
+        let meta = json!({
+            "id": "111",
+            "attributes": {"assetTokens": {
+                "1080pHdVideo": "http://x/1080.m4v",
+                "720pHdVideo": "http://x/720.m4v"
+            }}
+        });
+        assert_eq!(
+            uploaded_video_stream_url(&meta, "111", UploadedVideoQuality::Best).unwrap(),
+            "http://x/1080.m4v"
+        );
+        let err = uploaded_video_stream_url(&meta, "111", UploadedVideoQuality::Ask)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ask"), "{err}");
+        let empty = json!({"id": "111", "attributes": {"assetTokens": {}}});
+        let err = uploaded_video_stream_url(&empty, "111", UploadedVideoQuality::Best)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no downloadable format"), "{err}");
+    }
+
+    #[test]
+    fn uploaded_video_tags_use_artist_title_and_upload_date() {
+        let meta = json!({
+            "id": "111",
+            "type": "uploaded-videos",
+            "attributes": {
+                "name": "My Post",
+                "artistName": "Post Artist",
+                "uploadDate": "2024-05-06T07:08:09Z"
+            }
+        });
+        let tags = MediaTags::from_uploaded_video_json(&meta, "%Y-%m-%dT%H:%M:%SZ");
+        assert_eq!(tags.title.as_deref(), Some("My Post"));
+        assert_eq!(tags.artist.as_deref(), Some("Post Artist"));
+        assert_eq!(tags.date.as_deref(), Some("2024-05-06T07:08:09Z"));
+        assert_eq!(tags.title_id, Some(111));
+        assert!(tags.album.is_none());
+        let atoms = tags.to_atoms(None, None);
+        assert!(atoms.iter().any(|a| a.fourcc == *b"\xa9ART"));
+        assert!(atoms.iter().any(|a| a.fourcc == *b"\xa9nam"));
+        assert!(atoms.iter().any(|a| a.fourcc == *b"\xa9day"));
+    }
+
+    #[tokio::test]
+    async fn download_uploaded_video_from_stub_writes_and_skips_existing() {
+        let video_stub = StubServer::start(vec![
+            ("/video.m4v", "200 OK", "FAKE_UPLOADED_VIDEO_BYTES".to_string()),
+        ])
+        .await;
+        let api_stub = StubServer::start(vec![(
+            "/v1/catalog/us/uploaded-videos/111",
+            "200 OK",
+            json!({
+                "data": [{
+                    "id": "111",
+                    "type": "uploaded-videos",
+                    "attributes": {
+                        "name": "My Post",
+                        "artistName": "Post Artist",
+                        "uploadDate": "2024-05-06T07:08:09Z",
+                        "playParams": {"id": "111"},
+                        "assetTokens": {
+                            "720pHdVideo": format!("{}/video.m4v", video_stub.base())
+                        }
+                    }
+                }]
+            })
+            .to_string(),
+        )])
+        .await;
+        let api = AppleMusicApi::for_test(api_stub.base());
+        let out_dir = std::env::temp_dir().join(format!("amdl-post-{}", uuid::Uuid::new_v4()));
+        let options = DownloadOptions {
+            output_path: out_dir.to_string_lossy().to_string(),
+            overwrite: true,
+            exclude_tags: Some("all".into()),
+            ..Default::default()
+        };
+        let req = UploadedVideoRequest {
+            quality: UploadedVideoQuality::Best,
+            options: &options,
+            playlist: None,
+        };
+        let progress_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&progress_seen);
+        let result = download_uploaded_video(&api, "111", &req, move |_p| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await
+        .expect("uploaded video download");
+        assert_eq!(
+            result.path,
+            out_dir.join("Post Artist").join("Unknown Album").join("My Post.m4v")
+        );
+        assert_eq!(result.meta.artist, "Post Artist");
+        assert_eq!(result.meta.title, "My Post");
+        assert_eq!(result.codec, "uploaded-video");
+        assert_eq!(
+            std::fs::read(&result.path).unwrap(),
+            b"FAKE_UPLOADED_VIDEO_BYTES"
+        );
+        assert!(progress_seen.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert!(video_stub
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("GET /video.m4v")));
+        assert!(api_stub
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("GET /v1/catalog/us/uploaded-videos/111")));
+
+        // Second run with overwrite off keeps the existing file and does not
+        // download the stream again.
+        let no_overwrite = DownloadOptions {
+            overwrite: false,
+            ..options
+        };
+        let req = UploadedVideoRequest {
+            quality: UploadedVideoQuality::Best,
+            options: &no_overwrite,
+            playlist: None,
+        };
+        let skipped = download_uploaded_video(&api, "111", &req, |_| {})
+            .await
+            .expect("skipped existing");
+        assert!(skipped.skipped_existing);
+        assert_eq!(video_stub.requests().len(), 1);
+
+        // `ask` is rejected before any request.
+        let ask_options = DownloadOptions {
+            output_path: std::env::temp_dir().to_string_lossy().to_string(),
+            ..DownloadOptions::default()
+        };
+        let req = UploadedVideoRequest {
+            quality: UploadedVideoQuality::Ask,
+            options: &ask_options,
+            playlist: None,
+        };
+        let requests_before = api_stub.requests().len();
+        let err = download_uploaded_video(&api, "111", &req, |_| {})
+            .await
+            .expect_err("ask must fail");
+        assert!(err.to_string().contains("ask"), "{err}");
+        assert_eq!(api_stub.requests().len(), requests_before);
+        let _ = std::fs::remove_dir_all(&out_dir);
     }
 
     #[tokio::test]

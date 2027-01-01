@@ -3,7 +3,7 @@
 > 对照基线：原版 Python 实现 `src/amdl/*.py`（约 4350 行）及其依赖的 gamdl 3.9 CLI（`cli_config.py` 共 47 个长选项）
 > 对比对象：`rust/crates/*`（`amdl-core` / `amdl-server` / `amdl-cli` / `amdl-app` 等，约 2.5 万行）
 > 盘点日期：2027-01-01 ｜ 状态：待评审
-> 实现进度（2027-01-01）：P0 全部、P1 全部、P2 的 `syllable-lyrics` 逐字/翻译歌词、wrapper `/playback` 接入、`/docs` 与 `/redoc`、SPA 回退、CORS、端口顺延已完成；逐项证据见 `docs/rust-porting-tasks.md`。
+> 实现进度（2027-01-01）：P0 全部、P1 全部、P2 的 `syllable-lyrics` 逐字/翻译歌词、wrapper `/playback` 接入、`/docs` 与 `/redoc`、SPA 回退、CORS、端口顺延均已完成；P3 的 `post` 上传视频与 `artist` 艺人页（含 `--artist-auto-select`）已完成；逐项证据见 `docs/rust-porting-tasks.md`。
 
 ## 0. 结论摘要
 
@@ -18,7 +18,7 @@
 | P2 | 逐字/翻译 TTML 歌词（`syllable-lyrics`） | 拿不到音节级与翻译歌词 | 新增接口调用 + TTML 解析格式化 |
 | P2 | wrapper `/playback` 未接入下载链路 | wrapper 模式下与 Python 行为不一致，未真网联调 | 接入已有 `get_playback` + 联调 |
 | P2 | `/docs`、`/redoc`、CORS、SPA fallback、端口顺延 | 开发体验与部署兼容性下降 | 路由/中间件/启动逻辑 |
-| P3 | `post` 上传视频、`artist` 页、PlayReady | 原版能力本身亦有限 | 需先决策是否放弃 |
+| P3 | PlayReady（`prd-path`）可行性评估；`post`/`artist` 已完成 | 仅剩 PlayReady 待决策 | 单页调研 + G-18 能力标注 |
 
 ---
 
@@ -58,12 +58,16 @@
 | 项 | 内容 |
 |---|---|
 | 原版行为 | 通过 gamdl 的 `AppleMusicUploadedVideoInterface` 下载用户上传视频，`quality_post` 控制清晰度 |
-| Rust 现状 | `collection.rs:407` 对 `MediaKind::Artist | MediaKind::Post` 直接返回 `ApiError::Invalid`；`quality_post` 仅存在于结构体，无消费方 |
-| 建议 | 若产品不需要 UGC 与艺人自动选曲，建议明确标注为"不支持"而非静默 `Invalid` |
+| Rust 现状 | **已实现（2027-01-01）**：`collection.rs` 解析 `post` 并调用 `get_uploaded_video` 校验；`download.rs::download_uploaded_video` 按 `quality_post` 从 `assetTokens` 选择清晰度（`ask` 明确报不支持交互选择），复用封面/标签/命名模板/时长校验/MP4 标签链路；输出 `.m4v` |
+| 验证 | 本地桩单测覆盖解析、下载、跳过已有、`quality_post` 选择与非法/空 `assetTokens` 报错；未做真网联调 |
 
 ### 1.5 艺人页 `/artist/`（P3）
 
-与 1.4 同处 `collection.rs:407`，`rust-rewrite-plan.md` 已登记。原版配套 `--artist-auto-select` 也未移植。
+| 项 | 内容 |
+|---|---|
+| 原版行为 | 拉取艺人页，默认取 `main-albums`（`items[:1]`），或由 `--artist-auto-select` 指定媒体类型并选择全部条目；按类型展开专辑/歌曲/音乐视频 |
+| Rust 现状 | **已实现（2027-01-01）**：新增 `ArtistMediaType` 与 `--artist-auto-select`；`collection.rs` 解析 `views/relationships` 并跟随 `next` 分页（`get_extended_api_data`）；专辑通过 `get_album` 展开曲目；解析进度复用 G-01；`get_artist` 查询参数改为 gamdl 的 `limit[<类型>]` 形式 |
+| 验证 | 本地桩单测覆盖分页（两页 3 首 + 5 次进度事件）、默认首张主专辑、auto-select 全量主专辑展开；未做真网联调 |
 
 ### 1.6 wrapper `/playback` 接口未接入（P2）
 
@@ -111,10 +115,10 @@ Rust 版 `amdl-cli/src/main.rs` 仅 5 个子命令：`serve`（`--host/--port`�
 
 ## 4. 声明但未生效的字段（需在代码或文档中明确取舍）
 
-`download_mode`、`nm3u8dlre_path`、`mp4box_path`、`log_level`、`quality_post`、`read_urls_as_txt`、`disable_music_video_skip`。
+`download_mode`、`nm3u8dlre_path`、`mp4box_path`、`log_level`、`read_urls_as_txt`、`disable_music_video_skip`。
 
 - **有意取舍（保留字段即可）**：自研 `hls.rs` 取代 yt-dlp / N_m3u8DL-RE；纯 Rust MP4 写标签取代 MP4Box；`tracing` 取代 `log_level`。
-- **需修复**：`read_urls_as_txt`、`quality_post`（见 §1）。
+- **需修复**：`read_urls_as_txt`（见 §1；`quality_post` 已随 G-15 生效）。
 - **遗留不一致**：`/api/info` 仍返回 `supported_download_modes`，前端"下载模式"设置项实际无效——建议前端隐藏或后端下调该字段。
 
 ---
@@ -126,7 +130,7 @@ Rust 版 `amdl-cli/src/main.rs` 仅 5 个子命令：`serve`（`--host/--port`�
 - `deps.rs`：比 Python 更完整（含 SHA-256 清单、ffprobe 一并解压）。
 - `task.rs`：队列 / 并发 / 取消 / 日志上限 / WS 广播对齐。
 - `server`：`/api/health`、`/api/info`、`/api/settings`、`/api/dependencies`、`/api/dependencies/download-progress`、`/api/system/check-update`、`/api/temp`、`/api/tasks*`、`/api/ws/{task_id}`、native/wrapper/library/local 等路由全覆盖。
-- 核心能力：cookies / widevine / mux / tags / lyrics 基础 / TTML→LRC·SRT / 模板 / 封面 / 时长校验 / 歌单分页 / `.m3u8` / 音乐视频 均已移植并真网验证。
+- 核心能力：cookies / widevine / mux / tags / lyrics 基础 / TTML→LRC·SRT / 模板 / 封面 / 时长校验 / 歌单分页 / `.m3u8` / 音乐视频 / 上传视频（post）/ 艺人页 均已移植并具备本地桩验证。
 - `enums.py`、`desktop_entry.py`、`utils.py`、`i18n.py` 属死代码或已被 Tauri/前端取代，不需移植。
 
 ---
@@ -136,7 +140,7 @@ Rust 版 `amdl-cli/src/main.rs` 仅 5 个子命令：`serve`（`--host/--port`�
 1. **P0**：补 `reporter.parsing` 事件（前端已有 UI，纯增量）；接 `read_urls_as_txt`。
 2. **P1**：Rust CLI 参数对齐（clap 批量声明 + 映射 `DownloadOptions`）；桌面单实例插件。
 3. **P2**：逐字/翻译 TTML 歌词；wrapper `/playback` 接入 + 真网联调；`/docs` 与 SPA fallback；端口顺延。
-4. **P3**：`post` 上传视频、`artist` 页、PlayReady——原版能力亦有限，先决策放弃或排后，并在 `/api/info` 中明确标注。
+4. **P3**：`post` 上传视频与 `artist` 页已完成；PlayReady 先做调研决策（G-17），并由 G-18 在 `/api/info` 中显式标注仍不支持的能力。
 
 ---
 
