@@ -33,13 +33,59 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
   const toast = useToast();
   const { openFolder } = useFolderActions();
 
-  const activeRef = useRef<DesktopPage>(active);
-  activeRef.current = active;
+  async function handleImportSongs() {
+    try {
+      const paths = await pickAudioFiles();
+      if (!paths || paths.length === 0) return;
+      const res = await importLocalPaths(paths);
+      notifyLocalLibraryChanged();
+      if (activeRef.current !== "local") navigateTo("local");
+      if (res.added > 0) {
+        toast.success(t("local.import_done", { count: res.added, skipped: res.skipped }));
+      } else {
+        toast.info(t("local.import_none_new", { count: res.skipped }));
+      }
+      if (res.errors.length > 0) {
+        toast.error(t("local.import_some_failed", { detail: res.errors.slice(0, 2).join("; ") }));
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      toast.error(t("local.import_failed", { detail }));
+    }
+  }
 
+  async function handleExportSongs() {
+    try {
+      const dir = await pickOutputDir();
+      if (!dir) return;
+      const res = await exportLocalSongs(undefined, dir);
+      if (res.count > 0) {
+        toast.success(t("local.export_done", { count: res.count, path: res.directory }), {
+          label: t("common.open_folder_short"),
+          onClick: () => { void openFolder(res.directory); },
+        });
+      } else {
+        toast.info(t("local.export_empty"));
+      }
+      if (res.errors.length > 0) {
+        toast.error(t("local.export_some_failed", { detail: res.errors.slice(0, 2).join("; ") }));
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      toast.error(t("local.export_failed", { detail }));
+    }
+  }
+
+  const activeRef = useRef<DesktopPage>(active);
   const handlerRef = useRef<(action: string) => void>(() => {});
   const keyRef = useRef<(event: KeyboardEvent) => void>(() => {});
 
-  keyRef.current = (event: KeyboardEvent) => {
+  // Keep the latest render's callbacks in refs so the window listeners are
+  // registered once for the whole session instead of re-binding on every
+  // playback state change. Refs are synced in an effect, never during render.
+  useEffect(() => {
+    activeRef.current = active;
+    keyRef.current = (event: KeyboardEvent) => {
     const target = event.target as HTMLElement | null;
     const editing = !!target?.closest("input, textarea, select, [contenteditable='true']");
     const mod = event.metaKey || event.ctrlKey;
@@ -81,8 +127,8 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
     }
   };
 
-  handlerRef.current = (action: string) => {
-    switch (action) {
+    handlerRef.current = (action: string) => {
+      switch (action) {
       case MENU_ACTION.OPEN_DOWNLOADS:
         void openFolder();
         break;
@@ -133,51 +179,9 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
           console.warn("[amdl] unknown native menu action:", action);
         }
         break;
-    }
-  };
-
-  async function handleImportSongs() {
-    try {
-      const paths = await pickAudioFiles();
-      if (!paths || paths.length === 0) return;
-      const res = await importLocalPaths(paths);
-      notifyLocalLibraryChanged();
-      if (activeRef.current !== "local") navigateTo("local");
-      if (res.added > 0) {
-        toast.success(t("local.import_done", { count: res.added, skipped: res.skipped }));
-      } else {
-        toast.info(t("local.import_none_new", { count: res.skipped }));
       }
-      if (res.errors.length > 0) {
-        toast.error(t("local.import_some_failed", { detail: res.errors.slice(0, 2).join("; ") }));
-      }
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      toast.error(t("local.import_failed", { detail }));
-    }
-  }
-
-  async function handleExportSongs() {
-    try {
-      const dir = await pickOutputDir();
-      if (!dir) return;
-      const res = await exportLocalSongs(undefined, dir);
-      if (res.count > 0) {
-        toast.success(t("local.export_done", { count: res.count, path: res.directory }), {
-          label: t("common.open_folder_short"),
-          onClick: () => { void openFolder(res.directory); },
-        });
-      } else {
-        toast.info(t("local.export_empty"));
-      }
-      if (res.errors.length > 0) {
-        toast.error(t("local.export_some_failed", { detail: res.errors.slice(0, 2).join("; ") }));
-      }
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      toast.error(t("local.export_failed", { detail }));
-    }
-  }
+    };
+  });
 
   useEffect(() => {
     const onMenu = (event: Event) => {

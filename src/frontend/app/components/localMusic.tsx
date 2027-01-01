@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMounted } from "../clientEnv";
 import { useI18n } from "../i18n";
 import { useToast } from "./Toast";
 import { canPlayTrack, usePlayer } from "../player";
@@ -58,15 +59,8 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
   const player = usePlayer();
   const { openFolder, revealFile } = useFolderActions();
 
-  const [mounted, setMounted] = useState(false);
-  const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
-  useIsoLayoutEffect(() => {
-    setMounted(true);
-  }, []);
-
-  const savedRef = useRef<SavedView | null>(null);
-  if (savedRef.current === null) savedRef.current = readView();
-  const saved = savedRef.current;
+  const mounted = useMounted();
+  const [saved] = useState(readView);
 
   const [tracks, setTracks] = useState<LocalTrack[]>([]);
   const [loading, setLoading] = useState(false);
@@ -74,10 +68,23 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
   const [search, setSearch] = useState(typeof saved.search === "string" ? saved.search : "");
   const [sortBy, setSortBy] = useState<SortKey>(isSortKey(saved.sortBy) ? saved.sortBy : "default");
   const [sortDir, setSortDir] = useState<SortDir>(saved.sortDir === "desc" ? "desc" : "asc");
-  const [selected, setSelected] = useState<Set<string>>(
+  const [selectedRaw, setSelected] = useState<Set<string>>(
     () => new Set(Array.isArray(saved.selected) ? saved.selected : []),
   );
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const viewKey = `${search}\u0000${sortBy}\u0000${sortDir}`;
+  const [paging, setPaging] = useState<{ key: string; count: number }>({ key: viewKey, count: PAGE_SIZE });
+  const visibleCount = paging.key === viewKey ? paging.count : PAGE_SIZE;
+  // Prune stale selections by deriving from the current track list instead of
+  // mirroring it back into state from an effect.
+  const selected = useMemo(() => {
+    if (tracks.length === 0 || selectedRaw.size === 0) return selectedRaw;
+    const ids = new Set(tracks.map((s) => s.id));
+    const next = new Set<string>();
+    selectedRaw.forEach((id) => {
+      if (ids.has(id)) next.add(id);
+    });
+    return next.size === selectedRaw.size ? selectedRaw : next;
+  }, [selectedRaw, tracks]);
   const [busy, setBusy] = useState<"import" | "export" | null>(null);
   const browserInputRef = useRef<HTMLInputElement>(null);
 
@@ -95,7 +102,10 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
   }, []);
 
   useEffect(() => {
-    void load(false);
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void load(false);
+    });
     const onChanged = () => { void load(false); };
     const onVisible = () => {
       if (document.visibilityState === "visible") void load(false);
@@ -103,6 +113,7 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
     window.addEventListener(LOCAL_LIBRARY_CHANGED_EVENT, onChanged);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      cancelled = true;
       window.removeEventListener(LOCAL_LIBRARY_CHANGED_EVENT, onChanged);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -121,24 +132,6 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
       /* ignore */
     }
   }, [search, sortBy, sortDir, selected]);
-
-  useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
-  }, [search, sortBy, sortDir]);
-
-  // Prune stale selections whenever the library changes.
-  useEffect(() => {
-    if (tracks.length === 0) return;
-    setSelected((prev) => {
-      if (prev.size === 0) return prev;
-      const ids = new Set(tracks.map((s) => s.id));
-      const next = new Set<string>();
-      prev.forEach((id) => {
-        if (ids.has(id)) next.add(id);
-      });
-      return next.size === prev.size ? prev : next;
-    });
-  }, [tracks]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -677,7 +670,7 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
             {visible.map(renderRow)}
             {visible.length < filtered.length && (
               <div className="song-table-footer">
-                <button className="btn-sm" onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}>
+                <button className="btn-sm" onClick={() => setPaging({ key: viewKey, count: visibleCount + PAGE_SIZE })}>
                   {t("library.load_more")} · {visible.length}/{filtered.length}
                 </button>
               </div>

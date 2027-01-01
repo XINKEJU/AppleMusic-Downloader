@@ -469,10 +469,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   );
 
   // ── restore persisted session (paused, at the saved position) ──
+  // Deferred to a microtask so hydration never triggers a synchronous cascade
+  // of state updates inside the effect body.
   useEffect(() => {
-    if (restoredRef.current) return;
-    restoredRef.current = true;
-    setRecentTracks(readRecentTracks());
+    void Promise.resolve().then(() => {
+      if (restoredRef.current) return;
+      restoredRef.current = true;
+      setRecentTracks(readRecentTracks());
     const saved = readPersisted();
     if (typeof saved.volume === "number" && saved.volume >= 0 && saved.volume <= 1) {
       volumeRef.current = saved.volume;
@@ -502,6 +505,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setTrack(savedTrack);
     setCurrentTime(position);
     beginPlayback(savedTrack, false, position, { silent: true });
+    });
   }, [beginPlayback]);
 
   // Mirror state into refs + persistence when the structural state changes.
@@ -549,8 +553,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     : catalogIdFor(track);
   const lyricsCatalogId = catalogIdFor(track);
   useEffect(() => {
-    setLyricsError(null);
-    if (!track || !lyricsKey) {
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      setLyricsError(null);
+      if (!track || !lyricsKey) {
       setLyrics(null);
       setLyricsLoading(false);
       if (lyricsOpenRef.current) {
@@ -573,7 +580,6 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setLyricsLoading(false);
       return;
     }
-    let cancelled = false;
     const apply = (res: LyricsResponse, key: string) => {
       if (cancelled) return;
       lyricsCacheRef.current.set(key, res);
@@ -617,6 +623,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     } else {
       onlineFallback();
     }
+    });
     return () => {
       cancelled = true;
     };

@@ -1,17 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { mediaUrl, type LibrarySong } from "../service";
 import { artGradient } from "../libraryUtils";
 
 export function SongArtwork({ song, size = 44 }: { song: LibrarySong; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    setFailed(false);
-    setSrc(song.artwork_url ? mediaUrl(song.artwork_url) : null);
-  }, [song.artwork_url]);
-  const showImg = !!src && !failed;
+  const src = song.artwork_url ? mediaUrl(song.artwork_url) : null;
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const showImg = !!src && failedUrl !== src;
   return (
     <div
       className="art-thumb"
@@ -25,7 +21,7 @@ export function SongArtwork({ song, size = 44 }: { song: LibrarySong; size?: num
           loading="lazy"
           decoding="async"
           className="h-full w-full object-cover"
-          onError={() => setFailed(true)}
+          onError={() => setFailedUrl(src)}
         />
       ) : (
         <span className="art-fallback">

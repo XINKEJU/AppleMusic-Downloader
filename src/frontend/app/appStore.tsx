@@ -51,8 +51,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    void refreshSettings();
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void refreshSettings();
+    });
     return () => {
+      cancelled = true;
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
   }, [refreshSettings]);

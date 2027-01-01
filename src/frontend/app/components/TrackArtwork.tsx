@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { mediaUrl } from "../service";
 import { trackTints, type PlayerTrack } from "../playerUtils";
 
@@ -17,14 +17,10 @@ export function TrackArtwork({
   /** Eager-load artwork in the player bar / Now Playing view; lazy in lists. */
   priority?: boolean;
 }) {
-  const [failed, setFailed] = useState(false);
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    setFailed(false);
-    setSrc(track.artwork_url ? mediaUrl(track.artwork_url) : null);
-  }, [track.artwork_url]);
+  const src = track.artwork_url ? mediaUrl(track.artwork_url) : null;
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const [a, b] = trackTints(track);
-  const showImg = !!src && !failed;
+  const showImg = !!src && failedUrl !== src;
   return (
     <div
       className={className}
@@ -38,7 +34,7 @@ export function TrackArtwork({
           className="h-full w-full object-cover"
           loading={priority ? "eager" : "lazy"}
           decoding="async"
-          onError={() => setFailed(true)}
+          onError={() => setFailedUrl(src)}
         />
       ) : (
         <span className="art-fallback">

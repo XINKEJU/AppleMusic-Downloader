@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useClientSnapshot } from "./clientEnv";
 import Sidebar from "./components/sidebar";
 import LocalMusic from "./components/localMusic";
 import Library from "./components/library";
@@ -24,47 +25,44 @@ function isPageId(value: unknown): value is PageId {
   return typeof value === "string" && (ALL_PAGES as readonly string[]).includes(value);
 }
 
-export default function Page() {
-  const [active, setActive] = useState<PageId>("local");
-  const [ready, setReady] = useState(false);
+// Deep link (`?page=library`) wins; otherwise reopen the last visited page.
+function readInitialPage(): PageId {
+  const param = new URLSearchParams(window.location.search).get("page");
+  if (isPersistedPage(param)) return param;
+  try {
+    const saved = localStorage.getItem(PAGE_KEY);
+    if (isPersistedPage(saved)) return saved;
+  } catch {
+    /* ignore */
+  }
+  return "local";
+}
 
-  // Deep link (`?page=library`) wins; otherwise reopen the last visited page.
-  useEffect(() => {
-    const param = new URLSearchParams(window.location.search).get("page");
-    let initial: PageId | null = null;
-    if (isPersistedPage(param)) {
-      initial = param;
-    } else {
+export default function Page() {
+  const [override, setOverride] = useState<PageId | null>(null);
+  const initialPage = useClientSnapshot(readInitialPage, () => "local" as PageId);
+  const active = override ?? initialPage;
+
+  const navigate = useCallback((next: PageId) => {
+    setOverride(next);
+    if (isPersistedPage(next)) {
       try {
-        const saved = localStorage.getItem(PAGE_KEY);
-        if (isPersistedPage(saved)) initial = saved;
+        localStorage.setItem(PAGE_KEY, next);
       } catch {
         /* ignore */
       }
     }
-    if (initial) setActive(initial);
-    setReady(true);
   }, []);
 
   // Native menu items (⌘1…⌘4, 依赖安装指南…) request navigation here.
   useEffect(() => {
     const onNavigate = (event: Event) => {
       const detail = (event as CustomEvent<DesktopPage>).detail;
-      if (isPageId(detail)) setActive(detail);
+      if (isPageId(detail)) navigate(detail);
     };
     window.addEventListener(NAVIGATE_EVENT, onNavigate);
     return () => window.removeEventListener(NAVIGATE_EVENT, onNavigate);
-  }, []);
-
-  useEffect(() => {
-    if (!ready) return;
-    if (!isPersistedPage(active)) return;
-    try {
-      localStorage.setItem(PAGE_KEY, active);
-    } catch {
-      /* ignore */
-    }
-  }, [active, ready]);
+  }, [navigate]);
 
   return (
     <PlayerProvider>
@@ -74,22 +72,22 @@ export default function Page() {
             so without this the Overlay-titlebar window cannot be dragged. */}
         <div className="am-window-drag" data-tauri-drag-region="deep" aria-hidden="true" />
         {active === "how-to-install" ? (
-          <HowToInstallDependencies onBack={() => setActive("settings")} />
+          <HowToInstallDependencies onBack={() => navigate("settings")} />
         ) : (
           <>
             <div className="am-body">
-              <Sidebar active={active} onNavigate={(id) => setActive(id as PageId)} />
+              <Sidebar active={active} onNavigate={(id) => navigate(id as PageId)} />
               <main className="am-main">
                 <div className="am-page-host">
                   {active === "local" && (
-                    <LocalMusic onNavigate={(id) => setActive(id as PageId)} />
+                    <LocalMusic onNavigate={(id) => navigate(id as PageId)} />
                   )}
                   {active === "library" && (
-                    <Library onNavigate={(id) => setActive(id as PageId)} />
+                    <Library onNavigate={(id) => navigate(id as PageId)} />
                   )}
                   {active === "queue" && <Queue />}
                   {active === "settings" && (
-                    <Settings onNavigate={(id) => setActive(id as PageId)} />
+                    <Settings onNavigate={(id) => navigate(id as PageId)} />
                   )}
                 </div>
               </main>

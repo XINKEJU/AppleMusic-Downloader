@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMounted } from "../clientEnv";
 import { useI18n } from "../i18n";
 import { useToast } from "./Toast";
 import { canPlayTrack, usePlayer } from "../player";
@@ -38,7 +39,6 @@ import {
   readView,
   writeLibraryCache,
   type Mode,
-  type LibraryCache,
   type SavedView,
   type SortDir,
   type SortKey,
@@ -51,7 +51,15 @@ import {
   SongArtwork,
 } from "./LibraryBits";
 
-const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+function pruneSelection(current: Set<string>, items: { id: string }[]): Set<string> {
+  if (items.length === 0 || current.size === 0) return current;
+  const ids = new Set(items.map((s) => s.id));
+  const next = new Set<string>();
+  current.forEach((id) => {
+    if (ids.has(id)) next.add(id);
+  });
+  return next.size === current.size ? current : next;
+}
 
 export default function Library({ onNavigate }: { onNavigate?: (id: string) => void }) {
   const { t, locale } = useI18n();
@@ -60,14 +68,11 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   const submitTask = useSubmitTask();
   const player = usePlayer();
 
-  // The cached library/view state is read synchronously (see initialLibRef /
-  // savedRef below) so revisits feel instant. Render a deterministic skeleton
-  // for the first pass (identical on the server and during hydration) and
-  // reveal the cached content right after mount to avoid hydration mismatch.
-  const [mounted, setMounted] = useState(false);
-  useIsoLayoutEffect(() => {
-    setMounted(true);
-  }, []);
+  // The cached library/view state is read via lazy state initializers so
+  // revisits feel instant. Render a deterministic skeleton for the first pass
+  // (identical on the server and during hydration) and reveal the cached
+  // content right after mount to avoid hydration mismatch.
+  const mounted = useMounted();
 
   // ── account ──
   const [account, setAccount] = useState<AccountStatus | null>(null);
@@ -75,44 +80,60 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   const [loggingOut, setLoggingOut] = useState(false);
 
   // ── library (hydrated from the last cached snapshot when available) ──
-  const initialLibRef = useRef<LibraryCache | null | undefined>(undefined);
-  if (initialLibRef.current === undefined) initialLibRef.current = readLibraryCache();
-  const initialLib = initialLibRef.current;
+  const [initialLib] = useState(readLibraryCache);
   const [songs, setSongs] = useState<LibrarySong[]>(initialLib?.songs ?? []);
   const [storefront, setStorefront] = useState(initialLib?.storefront ?? "");
   const [libLoading, setLibLoading] = useState(false);
   const [libError, setLibError] = useState<string | null>(null);
 
   // ── persisted view state ──
-  const savedRef = useRef<SavedView | null>(null);
-  if (savedRef.current === null) savedRef.current = readView();
-  const saved = savedRef.current;
+  const [saved] = useState(readView);
   const savedCatalogQuery = typeof saved.catalogQuery === "string" ? saved.catalogQuery : "";
-
-  // ── catalog search (pages cached in the server's SQLite store) ──
-  const [catalogSongs, setCatalogSongs] = useState<LibrarySong[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const [catalogLoadingMore, setCatalogLoadingMore] = useState(false);
-  const [catalogHasMore, setCatalogHasMore] = useState(false);
-  const [catalogNextOffset, setCatalogNextOffset] = useState(0);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogNonce, setCatalogNonce] = useState(0);
-  const [catalogHistory, setCatalogHistory] = useState<CatalogHistoryItem[]>([]);
 
   const [mode, setMode] = useState<Mode>(saved.mode === "catalog" ? "catalog" : "library");
   const [search, setSearch] = useState(typeof saved.search === "string" ? saved.search : "");
   const [catalogQuery, setCatalogQuery] = useState(savedCatalogQuery);
   const [sortBy, setSortBy] = useState<SortKey>(isSortKey(saved.sortBy) ? saved.sortBy : "default");
   const [sortDir, setSortDir] = useState<SortDir>(saved.sortDir === "desc" ? "desc" : "asc");
-  const [selected, setSelected] = useState<Set<string>>(
+  const [selectedRaw, setSelected] = useState<Set<string>>(
     () => new Set(Array.isArray(saved.selected) ? saved.selected : []),
   );
-  const [catalogSelected, setCatalogSelected] = useState<Set<string>>(
+  const [catalogSelectedRaw, setCatalogSelected] = useState<Set<string>>(
     () => new Set(Array.isArray(saved.catalogSelected) ? saved.catalogSelected : []),
   );
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const viewKey = `${search}\u0000${catalogQuery}\u0000${sortBy}\u0000${sortDir}\u0000${mode}`;
+  const [paging, setPaging] = useState<{ key: string; count: number }>({ key: viewKey, count: PAGE_SIZE });
+  const visibleCount = paging.key === viewKey ? paging.count : PAGE_SIZE;
   const [exporting, setExporting] = useState<"csv" | "m3u8" | null>(null);
   const [downloading, setDownloading] = useState(false);
+
+  // ── catalog search (pages cached in the server's SQLite store) ──
+  const [catalogResult, setCatalogResult] = useState<{
+    key: string;
+    songs: LibrarySong[];
+    hasMore: boolean;
+    nextOffset: number;
+    error: string | null;
+  } | null>(null);
+  const [catalogLoadingPending, setCatalogLoadingPending] = useState(false);
+  const [catalogLoadingMore, setCatalogLoadingMore] = useState(false);
+  const [catalogNonce, setCatalogNonce] = useState(0);
+  const [catalogHistory, setCatalogHistory] = useState<CatalogHistoryItem[]>([]);
+  const catalogTerm = catalogQuery.trim();
+  const catalogKey = `${mode}\u0000${catalogTerm}\u0000${catalogNonce}`;
+  const catalogActive = catalogResult?.key === catalogKey ? catalogResult : null;
+  const catalogSongs = useMemo(() => catalogActive?.songs ?? [], [catalogActive]);
+  const catalogHasMore = catalogActive?.hasMore ?? false;
+  const catalogNextOffset = catalogActive?.nextOffset ?? 0;
+  const catalogError = catalogActive?.error ?? null;
+  const catalogLoading = mode === "catalog" && !!catalogTerm && catalogLoadingPending;
+
+  // Prune stale selections by deriving from the currently loaded lists.
+  const selected = useMemo(() => pruneSelection(selectedRaw, songs), [selectedRaw, songs]);
+  const catalogSelected = useMemo(
+    () => pruneSelection(catalogSelectedRaw, catalogSongs),
+    [catalogSelectedRaw, catalogSongs],
+  );
 
   // Persist view state (search, sort, selection, mode) across navigation/reload.
   useEffect(() => {
@@ -166,12 +187,18 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   }, [loadLibrary]);
 
   useEffect(() => {
-    refreshAccount();
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void refreshAccount();
+    });
     const onChange = () => {
-      refreshAccount();
+      void refreshAccount();
     };
     window.addEventListener(ACCOUNT_CHANGED_EVENT, onChange);
-    return () => window.removeEventListener(ACCOUNT_CHANGED_EVENT, onChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(ACCOUNT_CHANGED_EVENT, onChange);
+    };
   }, [refreshAccount]);
 
   // Persisted account snapshots render instantly; poll briefly until the
@@ -203,7 +230,13 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   }, []);
 
   useEffect(() => {
-    if (mode === "catalog") loadCatalogHistory();
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled && mode === "catalog") void loadCatalogHistory();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [mode, loadCatalogHistory]);
 
   // Keep the live query reachable from async "load more" callbacks.
@@ -212,48 +245,45 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     catalogQueryRef.current = catalogQuery;
   }, [catalogQuery]);
 
-  // Catalog search: debounced, cancels stale responses. The server persists
-  // pages in SQLite, so repeated queries and reloads are answered locally.
+  // Catalog search: debounced, cancels stale responses. Results are keyed by
+  // the active query so switching queries resets derived state without needing
+  // synchronous setState inside an effect. The server persists pages in SQLite.
   useEffect(() => {
-    if (mode !== "catalog") return;
-    const term = catalogQuery.trim();
-    if (!term) {
-      setCatalogSongs([]);
-      setCatalogError(null);
-      setCatalogLoading(false);
-      setCatalogHasMore(false);
-      setCatalogNextOffset(0);
-      return;
-    }
+    if (mode !== "catalog" || !catalogTerm) return;
     let cancelled = false;
-    setCatalogLoading(true);
-    setCatalogError(null);
-    setCatalogHasMore(false);
-    setCatalogNextOffset(0);
     const timer = setTimeout(() => {
-      searchCatalog(term, CATALOG_PAGE_SIZE, 0)
+      setCatalogLoadingPending(true);
+      searchCatalog(catalogTerm, CATALOG_PAGE_SIZE, 0)
         .then((data) => {
           if (cancelled) return;
-          setCatalogSongs(data.songs);
-          setCatalogHasMore(data.has_more);
-          setCatalogNextOffset(data.next_offset);
-          loadCatalogHistory();
+          setCatalogResult({
+            key: catalogKey,
+            songs: data.songs,
+            hasMore: data.has_more,
+            nextOffset: data.next_offset,
+            error: null,
+          });
+          void loadCatalogHistory();
         })
         .catch((err) => {
           if (cancelled) return;
-          setCatalogSongs([]);
-          setCatalogHasMore(false);
-          setCatalogError(err instanceof Error ? err.message : String(err));
+          setCatalogResult({
+            key: catalogKey,
+            songs: [],
+            hasMore: false,
+            nextOffset: 0,
+            error: err instanceof Error ? err.message : String(err),
+          });
         })
         .finally(() => {
-          if (!cancelled) setCatalogLoading(false);
+          if (!cancelled) setCatalogLoadingPending(false);
         });
     }, 350);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [mode, catalogQuery, catalogNonce, loadCatalogHistory]);
+  }, [mode, catalogTerm, catalogKey, loadCatalogHistory]);
 
   const loadMoreCatalog = useCallback(async () => {
     const term = catalogQueryRef.current.trim();
@@ -262,12 +292,18 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     try {
       const data = await searchCatalog(term, CATALOG_PAGE_SIZE, catalogNextOffset);
       if (catalogQueryRef.current.trim() !== term) return;
-      setCatalogSongs((prev) => {
-        const seen = new Set(prev.map((s) => s.id));
-        return [...prev, ...data.songs.filter((s) => !seen.has(s.id))];
+      setCatalogResult((prev) => {
+        const base = prev?.key === catalogKey
+          ? prev
+          : { key: catalogKey, songs: [], hasMore: false, nextOffset: 0, error: null };
+        const seen = new Set(base.songs.map((s) => s.id));
+        return {
+          ...base,
+          songs: [...base.songs, ...data.songs.filter((s) => !seen.has(s.id))],
+          hasMore: data.has_more,
+          nextOffset: data.next_offset,
+        };
       });
-      setCatalogHasMore(data.has_more);
-      setCatalogNextOffset(data.next_offset);
     } catch (err) {
       if (catalogQueryRef.current.trim() !== term) return;
       const detail = err instanceof Error ? err.message : String(err);
@@ -276,6 +312,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
       setCatalogLoadingMore(false);
     }
   }, [
+    catalogKey,
     catalogLoading,
     catalogLoadingMore,
     catalogHasMore,
@@ -292,37 +329,6 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
       /* ignore — history remains visible if clearing failed */
     }
   }, []);
-
-  // Prune selection when the underlying list changes (after it has loaded).
-  useEffect(() => {
-    if (songs.length === 0) return;
-    setSelected((prev) => {
-      if (prev.size === 0) return prev;
-      const ids = new Set(songs.map((s) => s.id));
-      const next = new Set<string>();
-      prev.forEach((id) => {
-        if (ids.has(id)) next.add(id);
-      });
-      return next.size === prev.size ? prev : next;
-    });
-  }, [songs]);
-
-  useEffect(() => {
-    if (catalogSongs.length === 0) return;
-    setCatalogSelected((prev) => {
-      if (prev.size === 0) return prev;
-      const ids = new Set(catalogSongs.map((s) => s.id));
-      const next = new Set<string>();
-      prev.forEach((id) => {
-        if (ids.has(id)) next.add(id);
-      });
-      return next.size === prev.size ? prev : next;
-    });
-  }, [catalogSongs]);
-
-  useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
-  }, [search, catalogQuery, sortBy, sortDir, mode]);
 
   const handleLogin = useCallback(async () => {
     if (!isTauri()) {
@@ -662,7 +668,6 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   };
 
   // ── render ──
-  const catalogTerm = catalogQuery.trim();
   const heroTitle =
     mode === "library"
       ? t("library.title")
@@ -1002,7 +1007,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
                   {visible.map(renderSongRow)}
                   {visible.length < filtered.length && (
                     <div className="song-table-footer">
-                      <button className="btn-sm" onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}>
+                      <button className="btn-sm" onClick={() => setPaging({ key: viewKey, count: visibleCount + PAGE_SIZE })}>
                         {t("library.load_more")} · {visible.length}/{filtered.length}
                       </button>
                     </div>

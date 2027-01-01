@@ -216,7 +216,13 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
   }, [locale, refreshSettings]);
 
   useEffect(() => {
-    void refreshNativeStatus();
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void refreshNativeStatus();
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [refreshNativeStatus]);
 
   // Sidebar account popover can jump straight to the Apple ID sign-in section.

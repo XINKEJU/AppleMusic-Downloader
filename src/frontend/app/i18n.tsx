@@ -1,6 +1,7 @@
 "use client";
 
-import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from "react";
+import { createContext, useContext, useCallback, useEffect, type ReactNode } from "react";
+import { createPersistedStore } from "./clientEnv";
 import { apiUrl } from "./service";
 
 // ── 翻译键 ──────────────────────────────────────────────────
@@ -679,21 +680,23 @@ export function useI18n() {
   return useContext(I18nContext);
 }
 
+type Locale = "zh" | "en";
+
+const localeStore = createPersistedStore<Locale>(
+  "amdl_locale",
+  "zh",
+  (value): value is Locale => value === "zh" || value === "en",
+);
+
 export function I18nProvider({ children }: { children: ReactNode }) {
   // Always start from the server default so hydration matches; the stored
-  // locale is restored after mount, then the backend setting takes precedence.
-  const [locale, setLocale] = useState("zh");
+  // locale is switched in immediately after hydration, then the backend
+  // setting takes precedence.
+  const locale = localeStore.useValue();
 
   // 启动时恢复 locale：先读 localStorage，再以后端设置为准
   useEffect(() => {
-    if (typeof window === "undefined") return;
     let cancelled = false;
-    try {
-      const raw = localStorage.getItem("amdl_locale");
-      if (raw === "zh" || raw === "en") setLocale(raw);
-    } catch {
-      /* ignore */
-    }
     fetch(apiUrl("/api/settings"))
       .then((r) => r.json())
       .then((data) => {
@@ -702,13 +705,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
         // for Apple Music download metadata and must never switch the UI.
         const raw = data?.ui_language ?? data?.language;
         if (typeof raw === "string" && raw.trim()) {
-          const next = raw.trim().toLowerCase().startsWith("zh") ? "zh" : "en";
-          setLocale(next);
-          try {
-            localStorage.setItem("amdl_locale", next);
-          } catch {
-            /* ignore */
-          }
+          localeStore.set(raw.trim().toLowerCase().startsWith("zh") ? "zh" : "en");
         }
       })
       .catch(() => {});
@@ -718,17 +715,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const changeLocale = useCallback((l: string) => {
-    setLocale(l);
-    try {
-      localStorage.setItem("amdl_locale", l);
-    } catch {
-      /* ignore */
-    }
+    const next: Locale = l === "en" ? "en" : "zh";
+    localeStore.set(next);
     // Only write `ui_language`: never overwrite the download metadata language.
     fetch(apiUrl("/api/settings"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ui_language: l === "zh" ? "zh-CN" : "en-US" }),
+      body: JSON.stringify({ ui_language: next === "zh" ? "zh-CN" : "en-US" }),
     }).catch(() => {});
   }, []);
 
