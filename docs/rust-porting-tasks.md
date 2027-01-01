@@ -28,6 +28,7 @@
 | G-16 | P3  | 艺人页 `/artist/` 下载与自动选曲          | `collection.rs`、`interface.rs`                                    | L  | —            | 已完成 |    |
 | G-17 | P3  | PlayReady（`prd-path`）可行性评估      | `docs/playready-evaluation.md`                                     | S  | —            | 已完成 |    |
 | G-18 | P3  | `/api/info` 显式标注不支持的能力          | `amdl-core/src/lib.rs`、`amdl-server/openapi.json`、`src/frontend/app/components/settings.tsx` | S  | G-15、G-16 决策 | 已完成 |    |
+| G-19 | P1  | 单实例二次启动唤醒已有窗口（G-06 遗留）      | `amdl-app/src/lib.rs`                                             | S  | G-06         | 已完成 |    |
 
 ---
 
@@ -94,7 +95,7 @@
 - **做法**：参照原版 `server.py:640-662`，在 Tauri 壳引入 `tauri-plugin-single-instance`（或等价文件锁/TCP 51999 方案）；第二次启动时唤醒已有窗口并退出。
 - **验收**：
   - [ ] 连续启动两次只保留一个进程组、一个 helper
-  - [ ] 第二次启动将已有窗口置前
+  - [x] 第二次启动将已有窗口置前（G-19 补齐：锁端口上的 `show` 唤醒消息 → 主窗口 unminimize/show/focus）
   - [ ] 退出后残留锁可正常清理；异常退出后能再次启动
 
 ### G-07 下载模式能力声明与前端设置对齐
@@ -224,7 +225,7 @@
 
 ## 实现记录（2027-01-01）
 
-本轮已完成全部 18 项任务（G-01~G-18）。除已知边界中列出的差异项（G-06「唤醒已有窗口」未实现、G-17 评审待团队确认）外，其余验收项均已满足，证据如下。
+本轮已完成全部 19 项任务（G-01~G-19）。除已知边界中列出的差异项（G-17 评审待团队确认、G-19 未做真实 GUI 双开手测）外，其余验收项均已满足，证据如下。
 
 | 编号 | 实现要点 | 改动文件 | 验证 |
 |---|---|---|---|
@@ -246,10 +247,11 @@
 | G-16 | 新增 `ArtistMediaType` 枚举（7 种媒体类型及 `path_key` 映射）与 `--artist-auto-select` CLI/选项字段；`get_artist` 查询参数修正为 gamdl 的 `limit[albums]=100`、`limit[music-videos]=100`、`limit[full-albums]=100` 等 7 项；`collection.rs` 实现艺人解析：按类型取 `views/relationships` 关系并用 `get_extended_api_data` 跟随 `next` 分页（带游标重复保护），默认（未传 flag）选 `main-albums` 的首项，传 flag 时选该类型全部条目；`songs→Song`、`albums→get_album` 展开曲目、其余→`MusicVideo`；解析进度复用 G-01 契约（起始 `total:null`，选中后按条目上报 `completed/total/current_title`） | `amdl-core/src/enums.rs`、`options.rs`、`apple_music.rs`、`collection.rs`、`engine.rs`；`amdl-cli/src/main.rs`；`amdl-server/openapi.json` | 单测 `artist_media_types_map_to_gamdl_paths`、`artist_params_match_gamdl_limits`、`artist_top_songs_auto_select_paginates_and_reports_progress`（两页共 3 首 + 5 次进度事件 + 分页请求参数）、`artist_default_takes_first_main_album_and_auto_select_takes_all`（默认仅拉取首张专辑、auto-select 拉取全部并展开 3 首）、CLI `explicit_flags_override_settings_defaults` 与非法值报错单测 |
 | G-17 | 输出 `docs/playready-evaluation.md`：核查原版 `amdl` 应用层（`options.py` 仅 `wvd_path`、`core_downloader.py` 仅传 `wvd_path` 且硬编码 `widevine_pssh`）从未使用 PlayReady，PlayReady 仅存在于上游 gamdl CLI；梳理 Rust 现状（`interface.rs` 已提取 `playready_pssh`、`get_license_exchange` 已接受任意 `key_system`，但 CDM 抽象/解密计划仅 Widevine）；对比依赖（`playready` 0.4.0，MIT/Apache/CC-BY-4.0，MSRV 1.88，19 个依赖，含 `aes 0.9`/`cbc 0.2`/`sha2 0.11`/`elastic-elgamal 0.4.0-beta.1` 等重复或 beta 依赖；`oximedia-drm` 为许可服务器框架不适用）；结论 **暂缓（不做）**，给出 3–4 人日工作量估算、`.prd` 证书不可分发的合规否决项与 3 条重新评估触发条件 | `docs/playready-evaluation.md` | 结论基于仓库源码、gamdl 3.9 与 crates.io/docs.rs 元数据（playready 0.4.0，2026-07-21）；CLI 对 `--drm-backend playready`/`--prd-path` 的明确报错保持不变（既有单测 `invalid_enum_and_playready_flags_fail_clearly`） |
 | G-18 | `ApiInfo` 新增 `supported_drm_backends`（仅 `widevine`）与 `unsupported_capabilities`（`playready` / `quality_post_ask` / `external_downloaders`，每项含 `id`/`label`/`detail`）；同步 `openapi.json`（新增 `UnsupportedCapability` schema 与字段）；前端 `service.tsx` 新增 `useApiInfo()` 与类型，设置页「高级 → 能力说明」展示支持的 DRM 后端与不支持能力（`playready` 等条目按 `id` 中文化，`/api/info` 不可达时回退到同口径内置文案） | `amdl-core/src/lib.rs`、`amdl-server/openapi.json`、`src/frontend/app/service.tsx`、`src/frontend/app/components/settings.tsx` | 单测 `api_info_lists_unsupported_capabilities_explicitly`（校验三个 id、`supported_drm_backends == [widevine]`、label/detail 非空）与服务端 `info_lists_supported_drm_and_unsupported_capabilities`（`/api/info` 返回 `playready` 且不含 `post`/`artist`）；`cargo test --offline -p amdl-core -p amdl-cli -p amdl-server`、`npm run build` 通过 |
+| G-19 | `InstanceLock` 由「仅绑定端口」升级为「绑定 + 唤醒」：`try_acquire` 返回 `Ok(None)` 表示端口被占；占用方用 `watch` 起后台线程（非阻塞 `accept` + 50ms 轮询，`Drop` 时置停止标志并 join）监听锁端口，连接读入后仅当内容 trim 后等于 `show` 时触发回调；二次启动调 `wake_existing` 连接 `127.0.0.1:51999` 写入 `show\n` 后退出。Tauri `.setup` 中注册回调：`run_on_main_thread` → `get_webview_window("main")` → `unminimize()` → `show()` → `set_focus()`（tao 的 `set_focus` 仅在可见且未最小化时激活应用，故顺序不可颠倒）；锁通过 `app.manage` 交给 Tauri 托管，生命周期与应用一致；其他 `bind` 错误改为返回带端口的可读错误 | `amdl-app/src/lib.rs` | 单测 `second_launch_wakes_the_holding_instance`（占用方可被唤醒、非 `show` 负载被忽略、释放后可重新获取锁）、`instance_lock_is_exclusive_until_released`；`cargo test --offline -p amdl-app --lib` 13 通过、`cargo check --offline -p amdl-app` 无警告 |
 
 ### 已知边界与后续
 
-- **G-06**：二次启动仅退出并记录 warning，未实现"唤醒已有窗口"（纯 std 方案无进程间通信；如需可后续引入 `tauri-plugin-single-instance`）。
+- **G-06**：二次启动的「唤醒已有窗口」已由 G-19 以纯 std 方案补齐（无需 `tauri-plugin-single-instance`）；锁端口改为非阻塞轮询监听，持有者退出后端口立即释放。
 - **G-07**：设置页采用静态说明替代下拉框，未按 `/api/info` 返回值动态渲染；如未来有多个真实引擎可改为按返回值条件渲染。
 - **G-05**：`--use-wrapper` 只改变 wrapper 客户端的启用/覆盖逻辑；下载链路对 `/playback` 的接入已在 G-10 完成。
 - **G-10**：当前环境没有可用的 wrapper-v2 服务与 Apple Music 账号，未完成真实 wrapper 联调；已用本地桩服务器按 wrapper-v2 `0.0.2` 协议（`/me`、`/playback`）验证成功/失败回退/未配置 wrapper/资料库曲目/web 编码五条路径，并保留 `#[ignore]` 的真网用例 `live_wrapper_playback_feeds_song_flow`（设置 `AMDL_TEST_COOKIES`、`AMDL_TEST_WRAPPER_URL` 后运行）。wrapper 仍需预先登录（`login`/2FA 自动登录未接入），FairPlay 解密代理（默认 `127.0.0.1:10020`）为真实 wrapper 的 decrypt 端点。
@@ -261,4 +263,5 @@
 - **G-16**：未用真实账号做真网联调；未传 `--artist-auto-select` 时按原版 `amdl.core_downloader` 无交互回调默认行为，取 `main-albums` 类型第一张专辑并展开其全部曲目（不拉取其余专辑）；传入时按 gamdl 自动选曲语义选择该类型全部条目（专辑逐张调用 `get_album` 展开，songs/music-videos 直接入队）；解析进度以「选中条目数」为 `total`（专辑条目会展开为多首曲目），top-songs/music-videos 时等同于曲目数；未显式指定 storefront 时使用账号 storefront，艺人请求按原版 `limit[...]` 参数发送。
 - **G-17**：结论为「暂缓（不做）」，属自评估结论，尚待团队评审确认；未进行真实 Apple license exchange 的 PlayReady 实测（无可用 `.prd` 设备）；`.prd` 证书不可随仓库分发，故不纳入打包与默认配置。
 - **G-18**：`/api/info` 的不支持能力列表为静态列表，需与 `docs/rust-porting-gap.md` 同步维护（`api_info_lists_unsupported_capabilities_explicitly` 锁定当前三项）；`post`/`artist` 因 G-15/G-16 已完成而不在列表中；前端「能力说明」仅在设置页高级分区展示，未在提交任务前做前置拦截（相关参数本身已在 CLI/选项层直接报错）。
-- **后续**：G-01~G-18 全部完成。剩余真网联调项：wrapper `/playback`（`live_wrapper_playback_feeds_song_flow`，需 `AMDL_TEST_COOKIES`、`AMDL_TEST_WRAPPER_URL`）；PlayReady 按 `docs/playready-evaluation.md` §4 触发条件重开评估。
+- **G-19**：唤醒协议仅识别 `show` 负载且未做调用方鉴权（本机任意进程均可唤起窗口，属低风险）；二次启动携带的命令行参数（Finder 打开音频文件）不会转交给已有实例，仍需在首启实例中导入；未做真实 GUI 双开手测（CI 无窗口环境），由本机桩连接单测证明唤醒通路。
+- **后续**：G-01~G-19 全部完成。剩余真网联调项：wrapper `/playback`（`live_wrapper_playback_feeds_song_flow`，需 `AMDL_TEST_COOKIES`、`AMDL_TEST_WRAPPER_URL`）；PlayReady 按 `docs/playready-evaluation.md` §4 触发条件重开评估。

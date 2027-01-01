@@ -3,7 +3,7 @@
 > 对照基线：原版 Python 实现 `src/amdl/*.py`（约 4350 行）及其依赖的 gamdl 3.9 CLI（`cli_config.py` 共 47 个长选项）
 > 对比对象：`rust/crates/*`（`amdl-core` / `amdl-server` / `amdl-cli` / `amdl-app` 等，约 2.5 万行）
 > 盘点日期：2027-01-01 ｜ 状态：待评审
-> 实现进度（2027-01-01）：P0 全部、P1 全部、P2 的 `syllable-lyrics` 逐字/翻译歌词、wrapper `/playback` 接入、`/docs` 与 `/redoc`、SPA 回退、CORS、端口顺延均已完成；P3 的 `post` 上传视频与 `artist` 艺人页（含 `--artist-auto-select`）已完成；PlayReady 评估结论为**暂缓（不做）**（`docs/playready-evaluation.md`），`/api/info` 已显式返回 `supported_drm_backends` 与 `unsupported_capabilities`（G-18）。全部 18 项任务已完成，逐项证据见 `docs/rust-porting-tasks.md`。
+> 实现进度（2027-01-01）：P0 全部、P1 全部、P2 的 `syllable-lyrics` 逐字/翻译歌词、wrapper `/playback` 接入、`/docs` 与 `/redoc`、SPA 回退、CORS、端口顺延均已完成；P3 的 `post` 上传视频与 `artist` 艺人页（含 `--artist-auto-select`）已完成；PlayReady 评估结论为**暂缓（不做）**（`docs/playready-evaluation.md`），`/api/info` 已显式返回 `supported_drm_backends` 与 `unsupported_capabilities`（G-18）。全部 19 项任务（G-01~G-19）已完成，其中 G-19 补齐了单实例二次启动唤醒已有窗口（锁端口 `show` 消息 → 主窗口置前）；逐项证据见 `docs/rust-porting-tasks.md`。
 
 ## 0. 结论摘要
 

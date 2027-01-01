@@ -16,7 +16,9 @@ mod fs_ops;
 mod macos_integration;
 mod menu;
 
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -134,24 +136,129 @@ fn initial_menu_locale() -> &'static str {
 }
 
 /// Loopback port used as the single-instance lock. Matches the legacy Python
-/// `_LOCK_PORT` in `src/amdl/server.py`; a second launch fails to bind it and
-/// exits instead of spawning duplicate windows / native-lite helpers.
+/// `_LOCK_PORT` in `src/amdl/server.py`; a second launch fails to bind it,
+/// wakes the instance already holding it, and exits instead of spawning
+/// duplicate windows / native-lite helpers.
 const INSTANCE_LOCK_PORT: u16 = 51_999;
 
-/// Held for the lifetime of `run()`; dropping it releases the lock.
+/// Line a second launch writes to the lock port to ask the running instance to
+/// bring its main window back to the front.
+const WAKE_MESSAGE: &[u8] = b"show\n";
+const WAKE_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+const WAKE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Held for the lifetime of `run()`; dropping it releases the lock and stops
+/// the wake listener thread.
 struct InstanceLock {
-    _listener: std::net::TcpListener,
+    listener: std::net::TcpListener,
+    /// The bound loopback port (resolves the ephemeral port used in tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    port: u16,
+    stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 impl InstanceLock {
-    /// `None` means another AMDL desktop instance already holds the port.
-    fn acquire(port: u16) -> Option<Self> {
-        std::net::TcpListener::bind(("127.0.0.1", port))
-            .ok()
-            .map(|listener| Self {
-                _listener: listener,
-            })
+    /// Bind `port` as the single-instance lock. `Ok(None)` means another AMDL
+    /// desktop instance already holds it.
+    fn try_acquire(port: u16) -> std::io::Result<Option<Self>> {
+        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => {
+                listener.set_nonblocking(true)?;
+                let port = listener.local_addr()?.port();
+                Ok(Some(Self {
+                    listener,
+                    port,
+                    stop: Arc::new(AtomicBool::new(false)),
+                    worker: None,
+                }))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => Ok(None),
+            Err(err) => Err(err),
+        }
     }
+
+    /// Start a background thread that runs `on_wake` whenever another launch
+    /// connects to the lock port and sends [`WAKE_MESSAGE`].
+    fn watch<F>(&mut self, on_wake: F)
+    where
+        F: Fn() + Send + 'static,
+    {
+        if self.worker.is_some() {
+            return;
+        }
+        let listener = match self.listener.try_clone() {
+            Ok(listener) => listener,
+            Err(err) => {
+                tracing::warn!(error = %err, "cannot duplicate the instance lock listener");
+                return;
+            }
+        };
+        let stop = Arc::clone(&self.stop);
+        let spawned = std::thread::Builder::new()
+            .name("amdl-instance-wake".into())
+            .spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if is_wake_message(stream) {
+                                on_wake();
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(WAKE_POLL_INTERVAL);
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        match spawned {
+            Ok(handle) => self.worker = Some(handle),
+            Err(err) => tracing::warn!(error = %err, "cannot start the instance wake listener"),
+        }
+    }
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// Whether the connection carried [`WAKE_MESSAGE`]; anything else (stray local
+/// traffic, partial writes, timeouts) is ignored.
+fn is_wake_message(mut stream: std::net::TcpStream) -> bool {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(WAKE_IO_TIMEOUT));
+    let mut buf = [0u8; 16];
+    let mut len = 0;
+    while len < buf.len() {
+        match stream.read(&mut buf[len..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                len += n;
+                if buf[..len].contains(&b'\n') {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    buf[..len].trim_ascii() == &b"show"[..]
+}
+
+/// Ask the instance holding `port` to focus its main window.
+fn wake_existing(port: u16) -> std::io::Result<()> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, WAKE_IO_TIMEOUT)?;
+    stream.set_write_timeout(Some(WAKE_IO_TIMEOUT))?;
+    stream.write_all(WAKE_MESSAGE)?;
+    stream.flush()?;
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    Ok(())
 }
 
 /// Build and run the desktop application.
@@ -164,15 +271,26 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     // Single-instance guard: keep the lock alive for the whole run, including
-    // while the webview and the embedded server are active.
-    let _instance_lock = match InstanceLock::acquire(INSTANCE_LOCK_PORT) {
-        Some(lock) => lock,
-        None => {
-            tracing::warn!(
-                port = INSTANCE_LOCK_PORT,
-                "another AMDL desktop instance is already running — exiting"
-            );
+    // while the webview and the embedded server are active. A second launch
+    // wakes the running instance's window instead of opening a duplicate.
+    let mut instance_lock = match InstanceLock::try_acquire(INSTANCE_LOCK_PORT) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            match wake_existing(INSTANCE_LOCK_PORT) {
+                Ok(()) => tracing::info!(
+                    port = INSTANCE_LOCK_PORT,
+                    "another AMDL desktop instance is already running — asked it to focus its window"
+                ),
+                Err(err) => tracing::warn!(
+                    port = INSTANCE_LOCK_PORT,
+                    error = %err,
+                    "another AMDL desktop instance is already running but could not be woken — exiting"
+                ),
+            }
             return Ok(());
+        }
+        Err(err) => {
+            return Err(format!("无法在 127.0.0.1:{INSTANCE_LOCK_PORT} 上取得单实例锁：{err}").into());
         }
     };
 
@@ -239,6 +357,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // scrolling a non-scrollable page (or past a panel's edge) behaves
             // like a native app instead of an elastic web view.
             macos_integration::disable_window_scroll_elasticity(&window);
+            // A second launch connects to the lock port and sends a wake
+            // message; bring this window back to the front instead of letting
+            // a duplicate instance start up. Managed so the listener and the
+            // lock live exactly as long as the app does.
+            let wake_handle = app.handle().clone();
+            instance_lock.watch(move || {
+                let handle = wake_handle.clone();
+                let target = handle.clone();
+                let _ = handle.run_on_main_thread(move || {
+                    if let Some(window) = target.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                });
+            });
+            app.manage(instance_lock);
             #[cfg(target_os = "macos")]
             {
                 let handle = app.handle().clone();
@@ -319,17 +454,40 @@ mod tests {
 
     #[test]
     fn instance_lock_is_exclusive_until_released() {
-        let first = InstanceLock::acquire(0).expect("ephemeral bind");
-        let port = first
-            ._listener
-            .local_addr()
-            .expect("local addr")
-            .port();
+        let first = InstanceLock::try_acquire(0).expect("bind").expect("free port");
+        let port = first.port;
         // A second instance cannot take the same port…
-        assert!(InstanceLock::acquire(port).is_none());
+        assert!(InstanceLock::try_acquire(port).expect("bind").is_none());
         // …and can once the owning instance exits.
         drop(first);
-        assert!(InstanceLock::acquire(port).is_some());
+        assert!(InstanceLock::try_acquire(port).expect("bind").is_some());
+    }
+
+    #[test]
+    fn second_launch_wakes_the_holding_instance() {
+        let mut owner = InstanceLock::try_acquire(0).expect("bind").expect("free port");
+        let port = owner.port;
+        let (tx, rx) = std::sync::mpsc::channel();
+        owner.watch(move || {
+            let _ = tx.send(());
+        });
+
+        // A second launch cannot take the lock and instead wakes the owner…
+        assert!(InstanceLock::try_acquire(port).expect("bind").is_none());
+        wake_existing(port).expect("wake delivered");
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("the holding instance was woken");
+
+        // …while unrelated local traffic is ignored.
+        {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            stream.write_all(b"ping\n").expect("write");
+        }
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(250)).is_err());
+
+        // Dropping releases the lock and stops the listener thread.
+        drop(owner);
+        assert!(InstanceLock::try_acquire(port).expect("bind").is_some());
     }
 
     #[test]
