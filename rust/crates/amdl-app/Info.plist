@@ -8,5 +8,14 @@
     <key>NSAllowsLocalNetworking</key>
     <true/>
   </dict>
+  <!-- Declare bundled localizations so macOS system sheets and the About
+       panel prefer Chinese when the app language is set to Chinese. -->
+  <key>CFBundleAllowMixedLocalizations</key>
+  <true/>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-CN</string>
+    <string>en</string>
+  </array>
 </dict>
 </plist>

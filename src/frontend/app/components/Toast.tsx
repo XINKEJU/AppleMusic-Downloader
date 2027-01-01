@@ -9,6 +9,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { useI18n } from "../i18n";
 
 // ── Types ────────────────────────────────────────────────────
 
@@ -114,6 +115,7 @@ function ToastBubble({
   item: ToastItem;
   onDismiss: (id: number) => void;
 }) {
+  const { t } = useI18n();
   return (
     <div className="toast-bubble" data-type={item.type} role="status">
       <span className="toast-icon" aria-hidden="true">
@@ -134,7 +136,7 @@ function ToastBubble({
       )}
       <button
         className="toast-close"
-        aria-label="Dismiss"
+        aria-label={t("common.dismiss")}
         onClick={() => onDismiss(item.id)}
       >
         ×

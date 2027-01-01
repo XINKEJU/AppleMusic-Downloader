@@ -16,8 +16,6 @@ import {
   type NativeStatus,
 } from "../service";
 import {
-  MENU_ACTION,
-  MENU_EVENT,
   TASKS_CHANGED_EVENT,
   focusSettingsSection,
 } from "../desktop";
@@ -76,16 +74,6 @@ function PersonIcon({ size = 15 }: { size?: number }) {
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
       <path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2" />
       <circle cx="12" cy="7" r="4" />
-    </svg>
-  );
-}
-
-function ImportIcon() {
-  return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 3v12" />
-      <polyline points="7.5 10.5 12 15 16.5 10.5" />
-      <path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" />
     </svg>
   );
 }
@@ -215,14 +203,14 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
   const onlinePlaying = player.isPlaying && (player.source === "full" || player.source === "preview") && !!currentTrack;
   const nativeReady = !!nativeStatus?.authenticated && !!nativeStatus?.key_capable;
 
-  const navItem = (id: string, label: string, icon: ReactNode, opts?: { badge?: number; eq?: boolean }) => {
+  const navItem = (id: string, label: string, icon: ReactNode, opts?: { badge?: number; eq?: boolean; separated?: boolean }) => {
     const isSelected = active === id;
     return (
       <button
         key={id}
         type="button"
         onClick={() => onNavigate(id)}
-        className={`nav-item${isSelected ? " is-active" : ""}`}
+        className={`nav-item${isSelected ? " is-active" : ""}${opts?.separated ? " is-separated" : ""}`}
         aria-current={isSelected ? "page" : undefined}
       >
         <span className="nav-icon">{icon}</span>
@@ -250,10 +238,6 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
     focusSettingsSection("account");
   };
 
-  const importSongs = () => {
-    window.dispatchEvent(new CustomEvent<string>(MENU_EVENT, { detail: MENU_ACTION.IMPORT_SONGS }));
-  };
-
   return (
     <>
       <nav className="am-sidebar">
@@ -268,7 +252,7 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
           </div>
           <div className="min-w-0 leading-tight">
             <div className="sidebar-brand-name">Apple Music</div>
-            <div className="sidebar-brand-sub">Downloader</div>
+            <div className="sidebar-brand-sub">{t("sidebar.brand_sub")}</div>
           </div>
         </div>
 
@@ -279,6 +263,7 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
             {navItem("local", t("nav.local"), <LocalMusicIcon />, { eq: localPlaying })}
             {navItem("library", t("nav.library"), <LibraryIcon />, { eq: onlinePlaying })}
             {navItem("queue", t("nav.queue"), <QueueIcon />, { badge: activeTasks })}
+            {navItem("settings", t("nav.settings"), <SettingsIcon />, { separated: true })}
           </div>
 
           <div className="sidebar-section">
@@ -300,7 +285,7 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
               <div className="sidebar-recent-empty">{t("sidebar.recent_empty")}</div>
             ) : (
               <div className="sidebar-recent-list">
-                {player.recentTracks.slice(0, 4).map((item) => {
+                {player.recentTracks.slice(0, 5).map((item) => {
                   const isCurrent = currentTrack?.id === item.id;
                   return (
                     <button
@@ -323,14 +308,6 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
             )}
           </div>
 
-          <div className="sidebar-section">
-            <div className="sidebar-section-title">{t("sidebar.group.tools")}</div>
-            <button type="button" className="nav-item" onClick={importSongs}>
-              <span className="nav-icon"><ImportIcon /></span>
-              <span className="nav-label">{t("sidebar.import_songs")}</span>
-            </button>
-            {navItem("settings", t("nav.settings"), <SettingsIcon />)}
-          </div>
         </div>
 
         {/* Bottom controls */}
@@ -409,9 +386,17 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
           </button>
 
           <div className="sidebar-foot-row">
-            <div className="segmented is-compact">
-              <button data-active={locale === "zh"} onClick={() => setLocale("zh")}>中</button>
-              <button data-active={locale === "en"} onClick={() => setLocale("en")}>EN</button>
+            <div className="segmented is-compact" aria-label={t("nav.language")}>
+              <button
+                data-active={locale === "zh"}
+                onClick={() => setLocale("zh")}
+                title={t("sidebar.language.zh")}
+              >中文</button>
+              <button
+                data-active={locale === "en"}
+                onClick={() => setLocale("en")}
+                title={t("sidebar.language.en")}
+              >EN</button>
             </div>
             <button
               className="icon-btn"
@@ -449,12 +434,12 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
               {updateInfo?.has_update
                 ? `v${updateInfo.current_version} → v${updateInfo.latest_version}`
                 : version
-                  ? `Version ${version}`
+                  ? t("sidebar.version", { version })
                   : "Apple Music"}
             </span>
             {updateInfo?.has_update && (
               <span className="ml-auto rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider" style={{ background: "var(--warn-soft)", color: "var(--warn)" }}>
-                New
+                {t("sidebar.new_version")}
               </span>
             )}
           </button>

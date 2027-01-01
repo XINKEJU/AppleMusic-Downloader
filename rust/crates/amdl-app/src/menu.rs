@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Mutex;
 
-use tauri::menu::{Menu, MenuBuilder, MenuItem, SubmenuBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Manager, Wry};
 
 pub const MENU_ACTION_OPEN_DOWNLOADS: &str = "open_downloads";
@@ -85,8 +85,10 @@ pub fn menu_action(id: &str) -> Option<&'static str> {
         .map(|(_, action)| *action)
 }
 
-/// Localized labels for custom (non-predefined) menu items. Standard items
-/// such as Copy/Paste/Quit use AppKit's own localized titles.
+/// All menu labels, including explicit Chinese titles for predefined AppKit
+/// items. Without an explicit `text`, macOS renders those items in the system
+/// language (usually English on an English-language macOS), leaving a mixed
+/// Chinese/English menu bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MenuLabels {
     settings_item: &'static str,
@@ -109,6 +111,23 @@ struct MenuLabels {
     window: &'static str,
     help: &'static str,
     install_guide: &'static str,
+    about: &'static str,
+    services: &'static str,
+    hide: &'static str,
+    hide_others: &'static str,
+    show_all: &'static str,
+    quit: &'static str,
+    undo: &'static str,
+    redo: &'static str,
+    cut: &'static str,
+    copy: &'static str,
+    paste: &'static str,
+    select_all: &'static str,
+    fullscreen: &'static str,
+    minimize: &'static str,
+    maximize: &'static str,
+    close_window: &'static str,
+    bring_all_to_front: &'static str,
 }
 
 fn menu_labels(locale: &str) -> MenuLabels {
@@ -134,6 +153,23 @@ fn menu_labels(locale: &str) -> MenuLabels {
             window: "窗口",
             help: "帮助",
             install_guide: "安装依赖",
+            about: "关于 Apple Music Downloader",
+            services: "服务",
+            hide: "隐藏 Apple Music Downloader",
+            hide_others: "隐藏其他窗口",
+            show_all: "全部显示",
+            quit: "退出 Apple Music Downloader",
+            undo: "撤销",
+            redo: "重做",
+            cut: "剪切",
+            copy: "拷贝",
+            paste: "粘贴",
+            select_all: "全选",
+            fullscreen: "进入全屏",
+            minimize: "最小化",
+            maximize: "缩放",
+            close_window: "关闭窗口",
+            bring_all_to_front: "全部置于前端",
         }
     } else {
         MenuLabels {
@@ -157,6 +193,23 @@ fn menu_labels(locale: &str) -> MenuLabels {
             window: "Window",
             help: "Help",
             install_guide: "Dependency Install Guide",
+            about: "About Apple Music Downloader",
+            services: "Services",
+            hide: "Hide Apple Music Downloader",
+            hide_others: "Hide Others",
+            show_all: "Show All",
+            quit: "Quit Apple Music Downloader",
+            undo: "Undo",
+            redo: "Redo",
+            cut: "Cut",
+            copy: "Copy",
+            paste: "Paste",
+            select_all: "Select All",
+            fullscreen: "Enter Full Screen",
+            minimize: "Minimize",
+            maximize: "Zoom",
+            close_window: "Close Window",
+            bring_all_to_front: "Bring All to Front",
         }
     }
 }
@@ -254,18 +307,24 @@ pub(crate) fn build_app_menu(
 
     let settings_item =
         MenuItem::with_id(app, MENU_ID_SETTINGS_APP, l.settings_item, true, Some("CmdOrCtrl+,"))?;
+    let about = PredefinedMenuItem::about(app, Some(l.about), None)?;
+    let services = PredefinedMenuItem::services(app, Some(l.services))?;
+    let hide = PredefinedMenuItem::hide(app, Some(l.hide))?;
+    let hide_others = PredefinedMenuItem::hide_others(app, Some(l.hide_others))?;
+    let show_all = PredefinedMenuItem::show_all(app, Some(l.show_all))?;
+    let quit = PredefinedMenuItem::quit(app, Some(l.quit))?;
     let app_menu = SubmenuBuilder::new(app, "Apple Music Downloader")
-        .about(None)
+        .item(&about)
         .separator()
         .item(&settings_item)
         .separator()
-        .services()
+        .item(&services)
         .separator()
-        .hide()
-        .hide_others()
-        .show_all()
+        .item(&hide)
+        .item(&hide_others)
+        .item(&show_all)
         .separator()
-        .quit()
+        .item(&quit)
         .build()?;
 
     let import_songs = MenuItem::with_id(
@@ -298,14 +357,20 @@ pub(crate) fn build_app_menu(
 
     // Native Edit items are required for Cmd+C / Cmd+V / Cmd+A to work inside
     // the WKWebView text fields on macOS.
+    let undo = PredefinedMenuItem::undo(app, Some(l.undo))?;
+    let redo = PredefinedMenuItem::redo(app, Some(l.redo))?;
+    let cut = PredefinedMenuItem::cut(app, Some(l.cut))?;
+    let copy = PredefinedMenuItem::copy(app, Some(l.copy))?;
+    let paste = PredefinedMenuItem::paste(app, Some(l.paste))?;
+    let select_all = PredefinedMenuItem::select_all(app, Some(l.select_all))?;
     let edit_menu = SubmenuBuilder::new(app, l.edit)
-        .undo()
-        .redo()
+        .item(&undo)
+        .item(&redo)
         .separator()
-        .cut()
-        .copy()
-        .paste()
-        .select_all()
+        .item(&cut)
+        .item(&copy)
+        .item(&paste)
+        .item(&select_all)
         .build()?;
 
     let local_music_item = MenuItem::with_id(
@@ -337,6 +402,7 @@ pub(crate) fn build_app_menu(
         true,
         Some("CmdOrCtrl+Shift+T"),
     )?;
+    let fullscreen = PredefinedMenuItem::fullscreen(app, Some(l.fullscreen))?;
     let view_menu = SubmenuBuilder::new(app, l.view)
         .item(&local_music_item)
         .item(&library_item)
@@ -345,7 +411,7 @@ pub(crate) fn build_app_menu(
         .separator()
         .item(&toggle_theme_item)
         .separator()
-        .fullscreen()
+        .item(&fullscreen)
         .build()?;
 
     let play_pause = MenuItem::with_id(
@@ -387,13 +453,17 @@ pub(crate) fn build_app_menu(
         .item(&toggle_lyrics)
         .build()?;
 
+    let minimize = PredefinedMenuItem::minimize(app, Some(l.minimize))?;
+    let maximize = PredefinedMenuItem::maximize(app, Some(l.maximize))?;
+    let close_window = PredefinedMenuItem::close_window(app, Some(l.close_window))?;
+    let bring_all_to_front = PredefinedMenuItem::bring_all_to_front(app, Some(l.bring_all_to_front))?;
     let window_menu = SubmenuBuilder::new(app, l.window)
-        .minimize()
-        .maximize()
+        .item(&minimize)
+        .item(&maximize)
         .separator()
-        .close_window()
+        .item(&close_window)
         .separator()
-        .bring_all_to_front()
+        .item(&bring_all_to_front)
         .build()?;
 
     let install_guide =
@@ -482,6 +552,36 @@ mod tests {
                 "unreachable action {action}"
             );
         }
+    }
+
+    #[test]
+    fn predefined_menu_items_have_chinese_labels() {
+        let zh = menu_labels("zh-CN");
+        let en = menu_labels("en-US");
+        for label in [
+            zh.about,
+            zh.services,
+            zh.hide,
+            zh.hide_others,
+            zh.show_all,
+            zh.quit,
+            zh.undo,
+            zh.redo,
+            zh.cut,
+            zh.copy,
+            zh.paste,
+            zh.select_all,
+            zh.fullscreen,
+            zh.minimize,
+            zh.maximize,
+            zh.close_window,
+            zh.bring_all_to_front,
+        ] {
+            assert!(label.chars().any(|c| c as u32 > 0x2e80), "expected Chinese label: {label}");
+        }
+        assert_eq!(zh.minimize, "最小化");
+        assert_eq!(zh.quit, "退出 Apple Music Downloader");
+        assert_eq!(en.minimize, "Minimize");
     }
 
     #[test]

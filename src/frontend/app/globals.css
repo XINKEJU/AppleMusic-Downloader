@@ -1002,6 +1002,9 @@ input[type="checkbox"]:indeterminate::after {
 .nav-item + .nav-item {
   margin-top: 2px;
 }
+.nav-item.is-separated {
+  margin-top: 10px;
+}
 .nav-item:hover {
   background: var(--sidebar-hover);
   color: var(--text-heading);
