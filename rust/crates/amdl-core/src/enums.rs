@@ -20,6 +20,11 @@ pub trait FromWire: Sized {
     fn from_wire(raw: &str) -> Option<Self>;
 }
 
+/// Listing of accepted wire values (for CLI errors and help).
+pub trait WireEnum: FromWire + Sized {
+    fn valid_values() -> Vec<&'static str>;
+}
+
 fn normalise(raw: &str) -> String {
     raw.trim().to_ascii_lowercase().replace('_', "-")
 }
@@ -63,6 +68,12 @@ macro_rules! wire_enum {
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 de_from_str(deserializer)
+            }
+        }
+
+        impl WireEnum for $name {
+            fn valid_values() -> Vec<&'static str> {
+                Self::ALL.iter().map(|value| value.as_str()).collect()
             }
         }
 

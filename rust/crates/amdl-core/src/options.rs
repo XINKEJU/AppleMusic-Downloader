@@ -68,8 +68,21 @@ pub struct DownloadOptions {
     pub download_mode: DownloadMode,
     pub codec_song: SongCodec,
     pub codec_music_video: MusicVideoCodec,
+    /// Optional explicit song codec preference chain (gamdl
+    /// `--song-codec-priority`). `None` keeps the built-in fallback chain.
+    pub song_codec_priority: Option<Vec<SongCodec>>,
+    /// Optional explicit music-video codec preference chain.
+    pub music_video_codec_priority: Option<Vec<MusicVideoCodec>>,
+    /// Cap for music-video stream resolution in pixels (`--music-video-resolution`).
+    pub music_video_resolution: Option<u32>,
     #[serde(alias = "quality_uploaded_video")]
     pub quality_post: UploadedVideoQuality,
+    /// Optional wrapper-v2 overrides (CLI flags / API callers); unset falls
+    /// back to `settings.json` and `AMDL_WRAPPER_*` environment variables.
+    pub use_wrapper: bool,
+    pub wrapper_url: Option<String>,
+    pub wrapper_decrypt_host: Option<String>,
+    pub wrapper_decrypt_port: Option<u16>,
     pub synced_lyrics_format: SyncedLyricsFormat,
     pub cover_format: CoverFormat,
     pub cover_size: u32,
@@ -112,7 +125,14 @@ impl Default for DownloadOptions {
             download_mode: DownloadMode::Ytdlp,
             codec_song: SongCodec::Ask,
             codec_music_video: MusicVideoCodec::H264,
+            song_codec_priority: None,
+            music_video_codec_priority: None,
+            music_video_resolution: None,
             quality_post: UploadedVideoQuality::Best,
+            use_wrapper: false,
+            wrapper_url: None,
+            wrapper_decrypt_host: None,
+            wrapper_decrypt_port: None,
             synced_lyrics_format: SyncedLyricsFormat::Lrc,
             cover_format: CoverFormat::Jpg,
             cover_size: default_cover_size(),
@@ -166,6 +186,21 @@ impl DownloadOptions {
     pub fn normalise(&mut self) {
         self.wvd_path = normalise_opt_string(self.wvd_path.take());
         self.exclude_tags = normalise_opt_string(self.exclude_tags.take());
+        self.wrapper_url = normalise_opt_string(self.wrapper_url.take());
+        self.wrapper_decrypt_host = normalise_opt_string(self.wrapper_decrypt_host.take());
+        if self.song_codec_priority.as_ref().is_some_and(|v| v.is_empty()) {
+            self.song_codec_priority = None;
+        }
+        if self
+            .music_video_codec_priority
+            .as_ref()
+            .is_some_and(|v| v.is_empty())
+        {
+            self.music_video_codec_priority = None;
+        }
+        if self.music_video_resolution == Some(0) {
+            self.music_video_resolution = None;
+        }
         if self.truncate.is_some_and(|n| n <= 0) {
             self.truncate = None;
         }

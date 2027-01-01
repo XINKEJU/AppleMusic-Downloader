@@ -133,6 +133,27 @@ fn initial_menu_locale() -> &'static str {
         .unwrap_or("zh")
 }
 
+/// Loopback port used as the single-instance lock. Matches the legacy Python
+/// `_LOCK_PORT` in `src/amdl/server.py`; a second launch fails to bind it and
+/// exits instead of spawning duplicate windows / native-lite helpers.
+const INSTANCE_LOCK_PORT: u16 = 51_999;
+
+/// Held for the lifetime of `run()`; dropping it releases the lock.
+struct InstanceLock {
+    _listener: std::net::TcpListener,
+}
+
+impl InstanceLock {
+    /// `None` means another AMDL desktop instance already holds the port.
+    fn acquire(port: u16) -> Option<Self> {
+        std::net::TcpListener::bind(("127.0.0.1", port))
+            .ok()
+            .map(|listener| Self {
+                _listener: listener,
+            })
+    }
+}
+
 /// Build and run the desktop application.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -141,6 +162,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|_| "amdl=info".into()),
         )
         .init();
+
+    // Single-instance guard: keep the lock alive for the whole run, including
+    // while the webview and the embedded server are active.
+    let _instance_lock = match InstanceLock::acquire(INSTANCE_LOCK_PORT) {
+        Some(lock) => lock,
+        None => {
+            tracing::warn!(
+                port = INSTANCE_LOCK_PORT,
+                "another AMDL desktop instance is already running — exiting"
+            );
+            return Ok(());
+        }
+    };
 
     // Relative paths from settings.json (e.g. "./Apple Music") are anchored to
     // the writable user data directory by `amdl_core::paths`, so no process-wide
@@ -281,6 +315,21 @@ mod tests {
             Some(v) => std::env::set_var("AMDL_FRONTEND_DIR", v),
             None => std::env::remove_var("AMDL_FRONTEND_DIR"),
         }
+    }
+
+    #[test]
+    fn instance_lock_is_exclusive_until_released() {
+        let first = InstanceLock::acquire(0).expect("ephemeral bind");
+        let port = first
+            ._listener
+            .local_addr()
+            .expect("local addr")
+            .port();
+        // A second instance cannot take the same port…
+        assert!(InstanceLock::acquire(port).is_none());
+        // …and can once the owning instance exits.
+        drop(first);
+        assert!(InstanceLock::acquire(port).is_some());
     }
 
     #[test]

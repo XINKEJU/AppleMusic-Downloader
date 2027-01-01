@@ -2,7 +2,7 @@
 //! [`crate::download::download_song`] / [`crate::download::download_music_video`]
 //! and [`crate::collection`] for albums, playlists and music videos.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -251,6 +251,26 @@ async fn wrapper_from_settings() -> Option<Arc<WrapperApi>> {
         .map(Arc::new)
 }
 
+/// Resolve the wrapper client, preferring explicit per-task options over
+/// `settings.json`. An explicitly configured URL that fails to connect is a
+/// hard error rather than a silent fallback.
+async fn wrapper_from_options(
+    options: &DownloadOptions,
+) -> Result<Option<Arc<WrapperApi>>, String> {
+    if let Some(url) = options.wrapper_url.as_deref() {
+        let host = options
+            .wrapper_decrypt_host
+            .clone()
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let port = options.wrapper_decrypt_port.unwrap_or(10020);
+        let api = WrapperApi::create(url, &host, port, None, None)
+            .await
+            .map_err(|err| format!("wrapper-v2 setup failed ({url}): {err}"))?;
+        return Ok(Some(Arc::new(api)));
+    }
+    Ok(wrapper_from_settings().await)
+}
+
 /// Music-video codec fallback chain (gamdl parity): requested codec first,
 /// then H.265, then H.264, de-duplicated.
 fn music_video_codec_priority(primary: MusicVideoCodec) -> Vec<MusicVideoCodec> {
@@ -273,14 +293,26 @@ async fn download_track_with_retry(
     let atmos_decrypt_ready =
         settings::native_lite_config().is_ready() || settings::wrapper_config().is_ready();
     let candidates: Vec<Option<TrackCodec>> = match track.kind {
-        MediaKind::Song => song_codec_priority_for(options.codec_song, atmos_decrypt_ready)
-            .into_iter()
-            .map(|c| Some(TrackCodec::Song(c)))
-            .collect(),
-        MediaKind::MusicVideo => music_video_codec_priority(options.codec_music_video)
-            .into_iter()
-            .map(|c| Some(TrackCodec::MusicVideo(c)))
-            .collect(),
+        MediaKind::Song => {
+            let priority = match options.song_codec_priority.as_ref() {
+                Some(list) if !list.is_empty() => list.clone(),
+                _ => song_codec_priority_for(options.codec_song, atmos_decrypt_ready),
+            };
+            priority
+                .into_iter()
+                .map(|c| Some(TrackCodec::Song(c)))
+                .collect()
+        }
+        MediaKind::MusicVideo => {
+            let priority = match options.music_video_codec_priority.as_ref() {
+                Some(list) if !list.is_empty() => list.clone(),
+                _ => music_video_codec_priority(options.codec_music_video),
+            };
+            priority
+                .into_iter()
+                .map(|c| Some(TrackCodec::MusicVideo(c)))
+                .collect()
+        }
         _ => vec![None],
     };
     let mut codec_index = 0usize;
@@ -329,13 +361,54 @@ async fn download_track_with_retry(
     }
 }
 
+/// Expand `urls` into the final ordered list before execution.
+///
+/// Mirrors the legacy Python behaviour in `core_downloader.py`:
+/// - with `read_urls_as_txt`, each entry that points to an existing file is
+///   replaced by that file's lines (missing paths stay as-is and are later
+///   reported as unsupported URLs);
+/// - entries are trimmed, empty entries dropped, and duplicates removed while
+///   preserving first-seen order.
+fn expand_urls(options: &DownloadOptions) -> Result<Vec<String>, String> {
+    let mut raw: Vec<String> = Vec::new();
+    for entry in &options.urls {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if options.read_urls_as_txt {
+            let path = std::path::Path::new(trimmed);
+            // Python uses `Path.exists()` and lets `read_text` fail on
+            // directories/unreadable files, so match that exactly.
+            if path.exists() {
+                let text = std::fs::read_to_string(path).map_err(|err| {
+                    format!("failed to read URL list {}: {err}", path.display())
+                })?;
+                raw.extend(text.lines().map(str::to_string));
+                continue;
+            }
+        }
+        raw.push(trimmed.to_string());
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    for candidate in raw {
+        let clean = candidate.trim();
+        if !clean.is_empty() && seen.insert(clean.to_string()) {
+            out.push(clean.to_string());
+        }
+    }
+    Ok(out)
+}
+
 #[async_trait::async_trait]
 impl DownloadExecutor for NativeExecutor {
     async fn execute(
         &self,
-        options: DownloadOptions,
+        mut options: DownloadOptions,
         reporter: TaskReporter,
     ) -> Result<(), String> {
+        options.urls = expand_urls(&options)?;
         if options.urls.is_empty() {
             return Err("no URLs provided".into());
         }
@@ -391,8 +464,8 @@ impl DownloadExecutor for NativeExecutor {
         if native.is_some() {
             reporter.log("macOS native-lite ready: FairPlay dual-key streams enabled natively");
         }
-        let wrapper = if native.is_none() {
-            let w = wrapper_from_settings().await;
+        let wrapper = if native.is_none() || options.use_wrapper || options.wrapper_url.is_some() {
+            let w = wrapper_from_options(&options).await?;
             if w.is_some() {
                 reporter.log("wrapper-v2 configured: FairPlay dual-key streams enabled");
             }
@@ -400,6 +473,13 @@ impl DownloadExecutor for NativeExecutor {
         } else {
             None
         };
+        if options.use_wrapper && wrapper.is_none() {
+            return Err(
+                "wrapper requested (use_wrapper / --use-wrapper) but no wrapper_url is configured; \
+                 pass --wrapper-url or set wrapper_url in settings.json"
+                    .into(),
+            );
+        }
         let options = Arc::new(options);
 
         let mut downloaded = 0usize;
@@ -422,7 +502,16 @@ impl DownloadExecutor for NativeExecutor {
 
             let log_reporter = reporter.clone();
             let log = move |message: String| log_reporter.log(message);
-            let tracks = match collection::resolve_tracks(&api, &info, &log).await {
+            let parse_reporter = reporter.clone();
+            let progress = move |snapshot: serde_json::Value| {
+                parse_reporter.parsing(Some(snapshot));
+            };
+            let resolved =
+                collection::resolve_tracks(&api, &info, &log, Some(&progress)).await;
+            // Clear the parse-progress snapshot as soon as resolution ends
+            // (success or failure) so the UI switches back to download progress.
+            reporter.parsing(None);
+            let tracks = match resolved {
                 Ok(tracks) => tracks,
                 Err(err) => {
                     reporter.add_error();
@@ -841,5 +930,74 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("no URLs"));
+    }
+
+    #[test]
+    fn expand_urls_dedupes_trims_and_keeps_order() {
+        let opts = DownloadOptions {
+            urls: vec![
+                "  535824738 ".into(),
+                "".into(),
+                "535824738".into(),
+                "https://music.apple.com/cn/song/a/1".into(),
+            ],
+            ..Default::default()
+        };
+        let urls = expand_urls(&opts).unwrap();
+        assert_eq!(
+            urls,
+            vec!["535824738", "https://music.apple.com/cn/song/a/1"]
+        );
+    }
+
+    #[test]
+    fn expand_urls_reads_txt_files_and_keeps_missing_paths_as_urls() {
+        let dir = std::env::temp_dir().join(format!("amdl-urls-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = dir.join("urls.txt");
+        std::fs::write(
+            &list,
+            "535824738\n\n  https://music.apple.com/cn/album/1  \n535824738\n",
+        )
+        .unwrap();
+
+        let opts = DownloadOptions {
+            read_urls_as_txt: true,
+            urls: vec![
+                list.to_string_lossy().to_string(),
+                "https://music.apple.com/cn/song/2".into(),
+                "/definitely/missing/list.txt".into(),
+            ],
+            ..Default::default()
+        };
+        let urls = expand_urls(&opts).unwrap();
+        assert_eq!(
+            urls,
+            vec![
+                "535824738",
+                "https://music.apple.com/cn/album/1",
+                "https://music.apple.com/cn/song/2",
+                "/definitely/missing/list.txt",
+            ]
+        );
+
+        // With the flag off, the txt path itself is kept as an entry.
+        let opts = DownloadOptions {
+            read_urls_as_txt: false,
+            urls: vec![list.to_string_lossy().to_string()],
+            ..Default::default()
+        };
+        assert_eq!(expand_urls(&opts).unwrap(), vec![list.to_string_lossy()]);
+
+        // An existing but unreadable entry (a directory) is a hard error.
+        let opts = DownloadOptions {
+            read_urls_as_txt: true,
+            urls: vec![dir.to_string_lossy().to_string()],
+            ..Default::default()
+        };
+        let err = expand_urls(&opts).unwrap_err();
+        assert!(err.contains("failed to read URL list"), "{err}");
+        assert!(err.contains(&dir.to_string_lossy().to_string()), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

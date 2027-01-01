@@ -173,6 +173,14 @@ fn track_kind(track: &Value) -> MediaKind {
     }
 }
 
+/// Callback receiving playlist parse-progress snapshots shaped
+/// `{"completed": n, "total": m|null, "current_title": "..."}`.
+///
+/// Mirrors the `on_parse_progress` callback in the legacy Python task manager
+/// (`src/amdl/task_manager.py`), which the frontend queue renders while a
+/// playlist is being resolved.
+pub type ParseProgress<'a> = &'a (dyn Fn(Value) + Send + Sync);
+
 /// Build playlist tags for the track at zero-based `index` (the template
 /// field `{playlist_track}` is one-based, matching gamdl).
 pub fn playlist_tags_from_metadata(playlist_meta: &Value, index: usize) -> PlaylistTags {
@@ -307,11 +315,64 @@ pub async fn hydrate_playlist_tracks(
     Ok(loaded)
 }
 
+fn report_parsing(progress: Option<ParseProgress<'_>>, payload: &Value) {
+    if let Some(report) = progress {
+        report(payload.clone());
+    }
+}
+
+/// Materialise a playlist's track list while reporting parse progress.
+/// Split out from [`resolve_tracks`] so the progress contract can be tested
+/// without network access.
+fn playlist_tracks_from_meta(
+    playlist_meta: &Value,
+    is_library: bool,
+    progress: Option<ParseProgress<'_>>,
+) -> Vec<TrackRef> {
+    let tracks = tracks_from_meta(playlist_meta);
+    let total = tracks.len();
+    report_parsing(
+        progress,
+        &serde_json::json!({"completed": 0, "total": total, "current_title": ""}),
+    );
+    let mut resolved = Vec::with_capacity(total);
+    for (index, track) in tracks.iter().enumerate() {
+        let Some(id) = track.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        resolved.push(TrackRef {
+            id: id.to_string(),
+            kind: track_kind(track),
+            is_library,
+            playlist: Some(playlist_tags_from_metadata(playlist_meta, index)),
+            metadata: Some(track.clone()),
+        });
+        let title = track
+            .pointer("/attributes/name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        report_parsing(
+            progress,
+            &serde_json::json!({
+                "completed": resolved.len(),
+                "total": total,
+                "current_title": title,
+            }),
+        );
+    }
+    resolved
+}
+
 /// Resolve a parsed URL into the list of tracks to download.
+///
+/// When `progress` is supplied, playlist resolution reports item counts as
+/// metadata arrives (catalog and library playlists only, matching the Python
+/// implementation which skips albums, single songs and `?i=` sub-selections).
 pub async fn resolve_tracks(
     api: &AppleMusicApi,
     info: &UrlInfo,
     log: &(dyn Fn(String) + Send + Sync),
+    progress: Option<ParseProgress<'_>>,
 ) -> Result<Vec<TrackRef>, ApiError> {
     match info.kind {
         MediaKind::Song => Ok(vec![TrackRef {
@@ -376,6 +437,7 @@ pub async fn resolve_tracks(
                 .collect())
         }
         MediaKind::Playlist => {
+            report_parsing(progress, &serde_json::json!({"completed": 0, "total": null, "current_title": ""}));
             let mut response = if info.is_library {
                 api.get_library_playlist(&info.id).await?
             } else {
@@ -388,21 +450,11 @@ pub async fn resolve_tracks(
                     ApiError::Invalid(format!("playlist {} not found in response", info.id))
                 })?
                 .clone();
-            let tracks = tracks_from_meta(&playlist_meta);
-            Ok(tracks
-                .iter()
-                .enumerate()
-                .filter_map(|(index, track)| {
-                    let id = track.get("id").and_then(|v| v.as_str())?.to_string();
-                    Some(TrackRef {
-                        id,
-                        kind: track_kind(track),
-                        is_library: info.is_library,
-                        playlist: Some(playlist_tags_from_metadata(&playlist_meta, index)),
-                        metadata: Some(track.clone()),
-                    })
-                })
-                .collect())
+            Ok(playlist_tracks_from_meta(
+                &playlist_meta,
+                info.is_library,
+                progress,
+            ))
         }
         MediaKind::Artist | MediaKind::Post => Err(ApiError::Invalid(format!(
             "{} URLs are not supported by the native engine yet: {}",
@@ -532,7 +584,7 @@ mod tests {
 
         let album_info = parse_url("https://music.apple.com/cn/album/535824731").unwrap();
         assert_eq!(album_info.kind, MediaKind::Album);
-        let album_tracks = resolve_tracks(&api, &album_info, &log)
+        let album_tracks = resolve_tracks(&api, &album_info, &log, None)
             .await
             .expect("album tracks");
         println!("album tracks: {}", album_tracks.len());
@@ -550,7 +602,7 @@ mod tests {
         println!("playlist id from search: {playlist_id:?}");
         if let Some(id) = playlist_id {
             let info = parse_url(&format!("https://music.apple.com/cn/playlist/{id}")).unwrap();
-            let tracks = resolve_tracks(&api, &info, &log)
+            let tracks = resolve_tracks(&api, &info, &log, None)
                 .await
                 .expect("playlist tracks");
             println!("playlist tracks: {}", tracks.len());
@@ -559,6 +611,39 @@ mod tests {
             assert_eq!(first.track, 1);
             assert!(first.title.is_some());
         }
+    }
+
+    #[test]
+    fn playlist_progress_reports_each_track_with_total() {
+        let meta = json!({
+            "id": "pl.abc",
+            "attributes": {"name": "Test", "curatorName": "Curator", "trackCount": 3},
+            "relationships": {
+                "tracks": {
+                    "data": [
+                        {"id": "1", "type": "songs", "attributes": {"name": "One"}},
+                        {"id": "2", "type": "songs", "attributes": {"name": "Two"}},
+                        {"id": "3", "type": "library-songs", "attributes": {"name": "Three"}}
+                    ]
+                }
+            }
+        });
+        let events: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+        let report = |payload: Value| events.lock().unwrap().push(payload);
+        let tracks = playlist_tracks_from_meta(&meta, true, Some(&report));
+        assert_eq!(tracks.len(), 3);
+        let events = events.into_inner().unwrap();
+        // 1 total-known snapshot + 3 per-track snapshots.
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0]["completed"], 0);
+        assert_eq!(events[0]["total"], 3);
+        for (i, event) in events.iter().skip(1).enumerate() {
+            assert_eq!(event["completed"], (i + 1) as u64);
+            assert_eq!(event["total"], 3);
+            assert!(!event["current_title"].as_str().unwrap().is_empty());
+        }
+        assert_eq!(events[3]["current_title"], "Three");
+        assert!(tracks.iter().all(|t| t.is_library));
     }
 
     #[test]

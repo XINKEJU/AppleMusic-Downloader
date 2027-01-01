@@ -667,10 +667,11 @@ export default function Settings({ onNavigate }: { onNavigate?: (id: string) => 
                 onBrowse={browseCookies}
               />
               <Row label={t("settings.mode")}>
-                <select className="input" value={form.download_mode} onChange={(e) => set("download_mode", e.target.value)}>
-                  <option value="ytdlp">ytdlp</option>
-                  <option value="nm3u8dlre">N_m3u8DL-RE</option>
-                </select>
+                <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                  {locale === "zh"
+                    ? "内置原生引擎（始终启用）"
+                    : "Built-in native engine (always on)"}
+                </span>
               </Row>
             </Section>
 

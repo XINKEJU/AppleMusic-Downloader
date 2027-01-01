@@ -623,7 +623,8 @@ where
             ApiError::NotFound(format!("no HLS master URL for music video {media_id}"))
         })?;
 
-    let stream = get_music_video_stream_info(api, &master_url, req.codec, 1080).await?;
+    let max_resolution = req.options.music_video_resolution.unwrap_or(1080);
+    let stream = get_music_video_stream_info(api, &master_url, req.codec, max_resolution).await?;
     let (file_ext, m4v_brand) = match stream.file_format {
         MediaFileFormat::Mp4 => (".mp4", false),
         _ => (".m4v", true),

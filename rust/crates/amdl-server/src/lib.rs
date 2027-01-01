@@ -9,14 +9,15 @@ use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
+use tower_http::services::{ServeDir, ServeFile};
 
 use amdl_core::db::Store;
 use amdl_core::enums::SongCodec;
@@ -193,6 +194,66 @@ async fn auth_middleware(State(state): State<AppState>, req: Request, next: Next
     next.run(req).await
 }
 
+/// Optional CORS layer driven by `AMDL_CORS_ORIGINS` (comma-separated
+/// origins, or `*`). Absent/empty keeps the hardened default: no CORS headers
+/// at all, which is what the embedded desktop webview needs (same-origin).
+fn cors_from_env() -> Option<tower_http::cors::CorsLayer> {
+    let raw = std::env::var("AMDL_CORS_ORIGINS").ok()?;
+    let entries: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let allow_headers = [
+        header::CONTENT_TYPE,
+        header::AUTHORIZATION,
+        axum::http::HeaderName::from_static("x-amdl-token"),
+    ];
+    let methods = [
+        Method::GET,
+        Method::POST,
+        Method::DELETE,
+        Method::OPTIONS,
+    ];
+    let layer = if entries.iter().any(|entry| *entry == "*") {
+        tower_http::cors::CorsLayer::new()
+            .allow_origin(tower_http::cors::Any)
+            .allow_methods(methods)
+            .allow_headers(allow_headers)
+    } else {
+        let mut origins: Vec<axum::http::HeaderValue> = Vec::new();
+        for entry in entries {
+            match entry.parse::<axum::http::HeaderValue>() {
+                Ok(value) => origins.push(value),
+                Err(_) => tracing::warn!(
+                    origin = entry,
+                    "ignoring invalid AMDL_CORS_ORIGINS entry"
+                ),
+            }
+        }
+        if origins.is_empty() {
+            return None;
+        }
+        tower_http::cors::CorsLayer::new()
+            .allow_origin(origins)
+            .allow_methods(methods)
+            .allow_headers(allow_headers)
+    };
+    Some(layer)
+}
+
+/// Unmatched `/api/*` routes must return a JSON 404, never the SPA shell.
+async fn api_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"detail": "Not Found"})),
+    )
+        .into_response()
+}
+
 pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
         .route("/api/health", get(health))
@@ -233,13 +294,25 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/tasks", post(submit_task).get(list_tasks).delete(clear_tasks))
         .route("/api/tasks/{task_id}", get(get_task).delete(cancel_task))
         .route("/api/ws/{task_id}", get(task_ws))
+        // Catch-all so unknown API paths return JSON 404 instead of falling
+        // through to the SPA index.html fallback below.
+        .route("/api/{*rest}", any(api_not_found))
         .with_state(state.clone());
 
     let router = api.layer(middleware::from_fn_with_state(state.clone(), auth_middleware));
+    // Outermost so preflight OPTIONS is answered before auth middleware.
+    let router = match cors_from_env() {
+        Some(cors) => router.layer(cors),
+        None => router,
+    };
 
     if let Some(dir) = &state.frontend_dir {
-        let serve = tower_http::services::ServeDir::new(dir)
-            .append_index_html_on_directories(true);
+        // SPA fallback: unknown non-API paths serve index.html so deep links
+        // survive a reload (mirrors src/amdl/server.py).
+        // `.fallback` (not `.not_found_service`) keeps the file's 200 status.
+        let serve = ServeDir::new(dir)
+            .append_index_html_on_directories(true)
+            .fallback(ServeFile::new(dir.join("index.html")));
         router.fallback_service(serve)
     } else {
         router.fallback(|| async { (StatusCode::NOT_FOUND, "frontend build not found") })
@@ -856,6 +929,128 @@ mod tests {
         for item in items {
             assert!(item["found"].is_boolean());
             assert!(item.get("version").is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn spa_fallback_serves_index_but_unknown_api_stays_json_404() {
+        let dir = std::env::temp_dir().join(format!("amdl-spa-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            "<!doctype html><html><body>app-shell</body></html>",
+        )
+        .unwrap();
+        let mut st = test_state("");
+        st.frontend_dir = Some(dir.clone());
+        let app = build_router(st);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/library/albums/123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "body={}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(String::from_utf8_lossy(&body).contains("app-shell"));
+
+        let resp = app
+            .oneshot(
+                HttpRequest::get("/api/does-not-exist")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let body = body_json(resp).await;
+        assert_eq!(body["detail"], "Not Found");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn cors_is_off_by_default_and_honours_the_allowlist() {
+        let previous = std::env::var_os("AMDL_CORS_ORIGINS");
+        let restore = EnvVar {
+            key: "AMDL_CORS_ORIGINS",
+            old: previous.clone(),
+        };
+        std::env::remove_var("AMDL_CORS_ORIGINS");
+
+        // Default: no CORS headers at all.
+        let app = build_router(test_state(""));
+        let resp = app
+            .oneshot(
+                HttpRequest::get("/api/health")
+                    .header("origin", "http://evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(resp.headers().get("access-control-allow-origin").is_none());
+
+        // Allowlisted origin gets the header; other origins do not.
+        std::env::set_var("AMDL_CORS_ORIGINS", "http://allowed.test:3000");
+        let app = build_router(test_state(""));
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/health")
+                    .header("origin", "http://allowed.test:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("http://allowed.test:3000")
+        );
+
+        let resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/health")
+                    .header("origin", "http://evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(resp.headers().get("access-control-allow-origin").is_none());
+
+        // Preflight is answered by the CORS layer before auth middleware.
+        let resp = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method("OPTIONS")
+                    .uri("/api/tasks")
+                    .header("origin", "http://allowed.test:3000")
+                    .header("access-control-request-method", "POST")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get("access-control-allow-origin").is_some());
+
+        drop(restore);
+        if let Some(old) = previous {
+            std::env::set_var("AMDL_CORS_ORIGINS", old);
         }
     }
 

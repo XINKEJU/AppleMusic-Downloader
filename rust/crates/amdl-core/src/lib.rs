@@ -57,9 +57,7 @@ pub struct ValueLabel {
 
 impl ApiInfo {
     pub fn current() -> Self {
-        use enums::{
-            CoverFormat, DownloadMode, MusicVideoCodec, SongCodec,
-        };
+        use enums::{CoverFormat, MusicVideoCodec, SongCodec};
         let map = |pairs: Vec<(&'static str, &'static str)>| {
             pairs
                 .into_iter()
@@ -76,7 +74,11 @@ impl ApiInfo {
                     .collect(),
             ),
             supported_cover_formats: map(CoverFormat::ALL.iter().map(|c| (c.as_str(), c.label())).collect()),
-            supported_download_modes: map(DownloadMode::ALL.iter().map(|c| (c.as_str(), c.label())).collect()),
+            // The native engine always uses its built-in HLS downloader. The
+            // legacy `download_mode` setting is still accepted for backwards
+            // compatibility but has no effect, so no selectable modes are
+            // advertised (the settings UI hides the selector when empty).
+            supported_download_modes: Vec::new(),
             supported_audio_conversion_formats: converter::audio_formats(),
             supported_video_conversion_formats: converter::video_formats(),
         }
