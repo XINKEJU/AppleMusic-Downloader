@@ -20,7 +20,7 @@ use crate::interface::{
     get_music_video_stream_info, get_stream_info, get_widevine_decryption_key, MediaFileFormat,
     WidevineCdm,
 };
-use crate::lyrics::{lyrics_ttml_from_song, parse_ttml, Lyrics};
+use crate::lyrics::{fetch_song_lyrics, Lyrics};
 use crate::native_lite::{self, NativeLiteClient};
 use crate::options::DownloadOptions;
 use crate::tagging::{CoverArt, MediaTags};
@@ -272,8 +272,10 @@ where
     // metadata used for tags (mirrors gamdl's tag source).
     let webplayback = api.get_webplayback(&media_id, is_library).await.ok();
 
-    let lyrics: Option<Lyrics> = lyrics_ttml_from_song(&song_json)
-        .map(|ttml| parse_ttml(ttml, options.synced_lyrics_format));
+    // TTML mode prefers Apple Music Sing syllable/localized TTML; all other
+    // modes (and failures) use the standard catalog lyrics in the song JSON.
+    let lyrics: Option<Lyrics> =
+        fetch_song_lyrics(api, &song_json, options.synced_lyrics_format).await;
 
     let mut tags = match webplayback.as_ref().and_then(asset_metadata) {
         Some(metadata) => MediaTags::from_asset_metadata(metadata, None, &options.template_date),
@@ -1135,10 +1137,10 @@ mod tests {
         );
         assert!(tags.title.is_some());
         assert!(tags.album.is_some());
-        let ttml = lyrics_ttml_from_song(&song);
+        let ttml = crate::lyrics::lyrics_ttml_from_song(&song);
         println!("ttml present: {}", ttml.is_some());
         if let Some(ttml) = ttml {
-            let lyrics = parse_ttml(ttml, crate::enums::SyncedLyricsFormat::Lrc);
+            let lyrics = crate::lyrics::parse_ttml(ttml, crate::enums::SyncedLyricsFormat::Lrc);
             let synced = lyrics.synced.expect("synced lyrics");
             assert!(synced.starts_with('['), "{synced}");
             println!(

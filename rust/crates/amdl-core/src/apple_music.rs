@@ -17,6 +17,8 @@ pub const HOMEPAGE_URL: &str = "https://music.apple.com";
 pub const AMP_API_URL: &str = "https://amp-api.music.apple.com";
 pub const ACCOUNT_INFO_URI: &str = "/v1/me/account";
 pub const SONG_URI: &str = "/v1/catalog/{storefront}/songs/{song_id}";
+pub const SYLLABLE_LYRICS_URI: &str =
+    "/v1/catalog/{storefront}/songs/{song_id}/syllable-lyrics";
 pub const MUSIC_VIDEO_URI: &str = "/v1/catalog/{storefront}/music-videos/{music_video_id}";
 pub const UPLOADED_VIDEO_URI: &str = "/v1/catalog/{storefront}/uploaded-videos/{uploaded_video_id}";
 pub const ALBUM_URI: &str = "/v1/catalog/{storefront}/albums/{album_id}";
@@ -49,6 +51,9 @@ pub struct AppleMusicApi {
     pub language: String,
     pub media_user_token: Option<String>,
     pub account_info: Option<Value>,
+    /// Base URL for AMP API requests (defaults to [`AMP_API_URL`]; tests
+    /// override it to point at a local stub server).
+    pub amp_base_url: String,
 }
 
 impl AppleMusicApi {
@@ -192,6 +197,7 @@ impl AppleMusicApi {
             language: language.to_string(),
             media_user_token,
             account_info,
+            amp_base_url: AMP_API_URL.to_string(),
         })
     }
 
@@ -246,7 +252,7 @@ impl AppleMusicApi {
     }
 
     async fn amp_request(&self, uri: &str, params: &[(&str, String)]) -> Result<Value, ApiError> {
-        let url = format!("{AMP_API_URL}{uri}");
+        let url = format!("{}{uri}", self.amp_base_url.trim_end_matches('/'));
         let mut attempt = 0u32;
         let resp = loop {
             let mut req = self.client.get(&url);
@@ -319,6 +325,25 @@ impl AppleMusicApi {
             &[("storefront", &self.storefront), ("song_id", song_id)],
         );
         self.amp_request(&uri, &[("include", "lyrics".into())]).await
+    }
+
+    /// Apple Music Sing syllable-timed lyrics, extended with localized TTML.
+    ///
+    /// Mirrors the Python port's
+    /// `/v1/catalog/{sf}/songs/{id}/syllable-lyrics?l=<lang>&extend=ttmlLocalizations`.
+    pub async fn get_syllable_lyrics(&self, song_id: &str) -> Result<Value, ApiError> {
+        let uri = Self::fill_uri(
+            SYLLABLE_LYRICS_URI,
+            &[("storefront", &self.storefront), ("song_id", song_id)],
+        );
+        self.amp_request(
+            &uri,
+            &[
+                ("l", self.language.clone()),
+                ("extend", "ttmlLocalizations".into()),
+            ],
+        )
+        .await
     }
 
     pub async fn get_music_video(&self, music_video_id: &str) -> Result<Value, ApiError> {
@@ -679,6 +704,20 @@ impl AppleMusicApi {
         }
         Ok(body)
     }
+
+    /// API client wired to a stub server for crate-internal tests.
+    #[cfg(test)]
+    pub(crate) fn for_test(base_url: &str) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            token: "test-token".into(),
+            storefront: "us".into(),
+            language: "en-US".into(),
+            media_user_token: None,
+            account_info: None,
+            amp_base_url: base_url.to_string(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -712,6 +751,7 @@ mod tests {
             language: "en-US".into(),
             media_user_token: None,
             account_info: None,
+            amp_base_url: AMP_API_URL.to_string(),
         };
         assert!(!api.active_subscription());
         assert!(api.account_restrictions().is_none());

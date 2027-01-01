@@ -17,8 +17,8 @@
 | G-05 | P1  | CLI 参数 C：DRM / wrapper 选项       | `amdl-cli/src/main.rs`                                            | S  | —            | 已完成 |    |
 | G-06 | P1  | 桌面单实例锁                          | `amdl-app/Cargo.toml`、`src/lib.rs`                                | S  | —            | 已完成 |    |
 | G-07 | P1  | 下载模式能力声明与前端设置对齐                 | `amdl-core/src/lib.rs`、`src/frontend/app/components/settings.tsx` | S  | —            | 已完成 |    |
-| G-08 | P2  | `syllable-lyrics` 接口获取与回退       | `interface.rs`、`lyrics.rs`、`download.rs`                          | M  | —            | 待认领 |    |
-| G-09 | P2  | 逐字/翻译 TTML 解析与输出格式化             | `lyrics.rs`                                                       | M  | G-08         | 待认领 |    |
+| G-08 | P2  | `syllable-lyrics` 接口获取与回退       | `amdl-core/src/apple_music.rs`、`lyrics.rs`、`download.rs`          | M  | —            | 已完成 |    |
+| G-09 | P2  | 逐字/翻译 TTML 解析与输出格式化             | `lyrics.rs`                                                       | M  | G-08         | 已完成 |    |
 | G-10 | P2  | wrapper `/playback` 接入下载链路并联调   | `download.rs`、`engine.rs`、`interface.rs`                          | M  | —            | 待认领 |    |
 | G-11 | P2  | 提供 `/docs` 与 `/redoc`           | `amdl-server/src/lib.rs`                                          | S  | —            | 待认领 |    |
 | G-12 | P2  | 非 `/api` 路径回退 `index.html`      | `amdl-server/src/lib.rs`                                          | S  | —            | 已完成 |    |
@@ -224,7 +224,7 @@
 
 ## 实现记录（2027-01-01）
 
-本轮已完成汇总表中标记「已完成」的任务（G-01~G-07、G-12、G-13、G-14）；G-08~G-11、G-15~G-18 仍待认领。除已知边界中列出的差异项（G-06「唤醒已有窗口」未实现）外，其余验收项均已满足，证据如下。
+本轮已完成汇总表中标记「已完成」的任务（G-01~G-09、G-12、G-13、G-14）；G-10、G-11、G-15~G-18 仍待认领。除已知边界中列出的差异项（G-06「唤醒已有窗口」未实现）外，其余验收项均已满足，证据如下。
 
 | 编号 | 实现要点 | 改动文件 | 验证 |
 |---|---|---|---|
@@ -235,6 +235,8 @@
 | G-05 | 新增 `--use-wrapper/--wrapper-url/--wrapper-decrypt-host/--wrapper-decrypt-port`，作为 `DownloadOptions` 可选字段覆盖 settings/env；`--drm-backend playready`、`--prd-path` 返回明确的未支持错误 | `amdl-cli/src/main.rs`、`options.rs`、`engine.rs` | 单测覆盖 playready/prd-path 报错；`--use-wrapper` 无 URL 时执行期报错 |
 | G-06 | 桌面壳启动时绑定 127.0.0.1:51999 作为进程锁，二次启动记录警告并退出，锁持有至进程结束 | `amdl-app/src/lib.rs` | 单测 `instance_lock_is_exclusive_until_released`（`cargo test -p amdl-app --lib` 通过） |
 | G-07 | `/api/info` 的 `supported_download_modes` 改为空数组；设置页移除无效下拉框，改为只读说明「内置原生引擎（始终启用）」 | `amdl-core/src/lib.rs`、`src/frontend/app/components/settings.tsx` | `cargo test -p amdl-core`、`npm run build` 通过 |
+| G-08 | `AppleMusicApi::get_syllable_lyrics` 请求 `/v1/catalog/{sf}/songs/{id}/syllable-lyrics?l=<language>&extend=ttmlLocalizations`；`ttml_from_syllable_response` 从 `ttmlLocalizations` 按「语言匹配 → `zh-Hans` → 首个可用值」选择，缺省回退 `attributes.ttml`；`fetch_song_lyrics` 仅在 `ttml` 输出模式尝试该接口，库内歌曲/`hasLyrics=false`/非 200/缺字段/空值均回退 `relationships/lyrics/attributes/ttml`；`amp_base_url` 字段允许测试指向本地桩 | `amdl-core/src/apple_music.rs`、`lyrics.rs`、`download.rs` | 单测 `syllable_endpoint_request_params_and_success`（桩服务器校验路径与 `l=en-US`、`extend=ttmlLocalizations` 查询参数）、`syllable_endpoint_404_falls_back_to_song_lyrics`、`syllable_response_prefers_localizations_map`、`syllable_response_falls_back_to_ttml_and_rejects_missing`、`syllable_eligibility_skips_library_and_lyricsless_songs` |
+| G-09 | `format_ttml` 逐条移植原版 `_format_ttml`（`<p>` 保持单行、`</span>\s+<span` 归一为单空格、`<text>` 原样保护、结构标签缩进、补 `<?xml version="1.0" encoding="utf-8"?>` 前缀，含原版 `<div` 换行行为）；`parse_ttml` 的 `Ttml` 分支输出格式化文档；逐字 `<span>` 保留 `begin/end` 与翻译 `<p>` 行；行文本提取将 ASCII 空白串折成单空格，保证逐字 span 之间的词边界 | `amdl-core/src/lyrics.rs` | 单测 `formats_syllable_ttml_like_the_python_port`（同一份逐字+翻译样例与 Python `_format_ttml` 输出逐字节一致；LRC 渲染得到 `[00:12.35]Hello world` 与对齐的翻译行）、`format_ttml_protects_text_blocks`、`parse_ttml_in_ttml_mode_returns_formatted_document`；既有 LRC/SRT 单测全绿；`cargo test -p amdl-core` 182 通过 |
 | G-12 | 静态资源缺失时回退 `index.html`（`ServeDir::fallback(ServeFile)`，保持 200）；新增 `/api/{*rest}` 兜底 JSON 404 | `amdl-server/src/lib.rs` | 单测 `spa_fallback_serves_index_but_unknown_api_stays_json_404` |
 | G-13 | `serve` 未显式指定端口（`--port` 与 `$PORT` 均缺省）时从 8000 起扫描 50 个端口，占用则顺延并记录日志；显式端口（含 `--port 0`）保持原语义 | `amdl-cli/src/main.rs` | 单测 `bind_candidates_only_scan_when_port_is_implicit`；实机占 8000 后自动落 8001 且 `/api/health` 正常 |
 | G-14 | 仅当 `AMDL_CORS_ORIGINS` 非空时启用 CORS 层（逗号分隔白名单或 `*`），置于最外层以正确处理预检；未配置时零 CORS 头，保持现有安全默认 | `amdl-server/src/lib.rs` | 单测 `cors_is_off_by_default_and_honours_the_allowlist` |
@@ -245,4 +247,6 @@
 - **G-07**：设置页采用静态说明替代下拉框，未按 `/api/info` 返回值动态渲染；如未来有多个真实引擎可改为按返回值条件渲染。
 - **G-05**：`--use-wrapper` 只改变 wrapper 客户端的启用/覆盖逻辑，未做真网联调；下载链路对 `/playback` 的接入仍属 G-10。
 - **G-04**：`--download-mode` 仅为兼容接受，原生引擎恒用内置下载器（已打印提示）。
-- **未开始**：G-08/G-09（逐字/翻译 TTML 歌词）、G-10（wrapper `/playback` 真网联调）、G-11（`/docs`、`/redoc`）、G-15/G-16（post/artist）、G-17（PlayReady 调研）、G-18（能力标注）。
+- **G-08**：逐字歌词接口用本地桩服务器覆盖请求参数、成功与 404 回退，未用真实账号做真网联调；`hasLyrics` 字段缺失时保持尝试调用并由响应回退兜底。
+- **G-09**：按原版行为仅在 `synced_lyrics_format=ttml` 时请求逐字/翻译接口（LRC/SRT 模式不请求，单测 `resolve_ignores_syllable_in_lrc_and_srt_modes` 锁定）；行文本空白折叠仅作用于非 TTML 输出，TTML 文档保留原结构。
+- **未开始**：G-10（wrapper `/playback` 真网联调）、G-11（`/docs`、`/redoc`）、G-15/G-16（post/artist）、G-17（PlayReady 调研）、G-18（能力标注）。
