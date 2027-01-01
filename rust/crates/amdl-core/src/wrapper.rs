@@ -306,4 +306,35 @@ mod tests {
         let playback = api.get_playback("123").await.unwrap();
         assert_eq!(playback["songList"][0]["songId"], "123");
     }
+
+    #[tokio::test]
+    #[ignore = "requires AMDL_TEST_WRAPPER_URL pointing to a live wrapper-v2 0.0.2 service; /playback assertions require an authenticated session"]
+    async fn live_wrapper_me_protocol() {
+        let base = std::env::var("AMDL_TEST_WRAPPER_URL").expect("set AMDL_TEST_WRAPPER_URL");
+        let client = WrapperApi::build_client();
+        let me = WrapperApi::get_me(&client, &base)
+            .await
+            .expect("live /me");
+        WrapperApi::validate_api_version(&me).expect("wrapper-v2 0.0.2");
+        assert_eq!(me.pointer("/runtime/playback_ready"), Some(&json!(true)));
+        assert_eq!(me.pointer("/runtime/initialized"), Some(&json!(true)));
+        assert_eq!(me.pointer("/runtime/loader_ok"), Some(&json!(true)));
+
+        let state = me
+            .pointer("/auth/state")
+            .and_then(Value::as_str)
+            .expect("auth.state");
+        if state == "logged_out" {
+            eprintln!("wrapper is protocol-compatible but logged_out — run login.sh to enable /playback checks");
+            return;
+        }
+        let api = WrapperApi::create(&base, "127.0.0.1", 10020, None, None)
+            .await
+            .expect("authenticated wrapper");
+        let playback = api.get_playback("1440833098").await.expect("live /playback");
+        assert!(
+            playback.get("songList").is_some(),
+            "live /playback must carry songList"
+        );
+    }
 }
