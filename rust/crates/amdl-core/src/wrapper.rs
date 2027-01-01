@@ -329,8 +329,10 @@ mod tests {
         let api = WrapperApi::create(&base, "127.0.0.1", 10020, None, None)
             .await
             .expect("authenticated wrapper");
+        let adam_id =
+            std::env::var("AMDL_TEST_ADAM_ID").unwrap_or_else(|_| "1440833098".into());
         let playback = api
-            .get_playback("1440833098")
+            .get_playback(&adam_id)
             .await
             .expect("live /playback");
         assert!(
