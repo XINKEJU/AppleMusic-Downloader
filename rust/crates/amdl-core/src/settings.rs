@@ -203,6 +203,14 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Serialises tests that read or mutate the `AMDL_WRAPPER_*` environment
+    /// variables: they share process-wide state and would race otherwise.
+    static WRAPPER_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_wrapper_env() -> std::sync::MutexGuard<'static, ()> {
+        WRAPPER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     struct EnvGuard(&'static str, Option<std::ffi::OsString>);
     impl Drop for EnvGuard {
         fn drop(&mut self) {
@@ -215,6 +223,7 @@ mod tests {
 
     #[test]
     fn wrapper_config_prefers_persisted_settings_over_env() {
+        let _env = lock_wrapper_env();
         let guard = EnvGuard(
             "AMDL_WRAPPER_URL",
             std::env::var_os("AMDL_WRAPPER_URL"),
@@ -235,6 +244,7 @@ mod tests {
 
     #[test]
     fn wrapper_config_falls_back_to_env() {
+        let _env = lock_wrapper_env();
         let guard = (
             EnvGuard("AMDL_WRAPPER_URL", std::env::var_os("AMDL_WRAPPER_URL")),
             EnvGuard("AMDL_WRAPPER_ENABLED", std::env::var_os("AMDL_WRAPPER_ENABLED")),
@@ -249,6 +259,7 @@ mod tests {
 
     #[test]
     fn wrapper_config_disabled_and_defaults() {
+        let _env = lock_wrapper_env();
         // Bundled native engine is the default; wrapper-v2 is opt-in only.
         let cfg = wrapper_config_from(&json!({}));
         assert!(!cfg.is_ready());

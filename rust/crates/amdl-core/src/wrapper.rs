@@ -10,6 +10,23 @@ use crate::error::ApiError;
 
 pub const TARGET_WRAPPER_API_VERSION: &str = "0.0.2";
 
+/// Flatten a transport error and its source chain so connection failures keep
+/// the underlying reason (connection refused, DNS, TLS, timeout) in the
+/// message instead of reqwest's generic "error sending request".
+fn describe_transport_error(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
+}
+
 #[derive(Debug, Clone)]
 pub struct WrapperApi {
     pub base_url: String,
@@ -95,7 +112,12 @@ impl WrapperApi {
             .get(format!("{base_url}/me"))
             .send()
             .await
-            .map_err(|_| ApiError::Response("Error fetching wrapper account info".into()))?;
+            .map_err(|err| {
+                ApiError::Response(format!(
+                    "Error fetching wrapper account info from {base_url}/me: {}",
+                    describe_transport_error(&err)
+                ))
+            })?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let text = resp.text().await.unwrap_or_default();
@@ -157,7 +179,13 @@ impl WrapperApi {
             .query(&[("adam_id", media_id)])
             .send()
             .await
-            .map_err(|_| ApiError::Response("Error fetching wrapper playback".into()))?;
+            .map_err(|err| {
+                ApiError::Response(format!(
+                    "Error fetching wrapper playback from {}/playback (adam_id={media_id}): {}",
+                    self.base_url,
+                    describe_transport_error(&err)
+                ))
+            })?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let text = resp.text().await.unwrap_or_default();
@@ -243,6 +271,26 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("not authenticated"));
+    }
+
+    #[tokio::test]
+    async fn unreachable_wrapper_error_names_endpoint_and_reason() {
+        // Reserve an ephemeral port, then release it so connecting is refused.
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let base = format!("http://{addr}");
+        let err = WrapperApi::create(&base, "127.0.0.1", 10020, None, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Error fetching wrapper account info"), "{err}");
+        assert!(err.contains(&format!("{base}/me")), "{err}");
+        // The underlying transport reason (refused / connect) must survive.
+        assert!(
+            err.to_lowercase().contains("connect") || err.to_lowercase().contains("refused"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
