@@ -125,8 +125,8 @@ cd crates/amdl-app && tauri build           # 产出 target/release/bundle/macos
 ### 已知未闭环项
 
 - 用户提供自有 `.wvd` 的端到端回归：内置 gamdl 测试设备已跑通 Widevine 许可交换与解密（`157522017` 与 Python 版产物对齐）；自有设备文件路径待有设备时验证（ignored 测试 `AMDL_TEST_WVD`）。
-- FairPlay Wrapper 路径（`WrapperApi` + `decrypt_and_mux_wrapper`）未真网联调（MV 已接入该分支）。
-- 艺人页（`/artist/`）与 `post`（上传视频）URL 已接入（默认首张主专辑，`--artist-auto-select` 选全部/指定类型；`quality_post=ask` 明确不支持交互选择）；尚未做真网联调。
+- FairPlay Wrapper 路径（`WrapperApi` + `decrypt_and_mux_wrapper`）已接入下载链路并部署 wrapper-v2 0.0.2 完成 `/me` 协议真网验证；`/playback` 真网因 Apple ID 授权设备数已满（Apple 弹窗 "Device limit reached for this Apple Account."）返回 `502 playback_dispatch_failed`，待释放设备槽位后复跑。
+- 艺人页（`/artist/`）与 `post`（上传视频）URL 已接入（默认首张主专辑，`--artist-auto-select` 选全部/指定类型；`quality_post=ask` 明确不支持交互选择）；本地桩单测覆盖完整，尚未做真网联调。
 - 转码与依赖管理已闭环于 M4，Tauri 壳与同源前端对接已闭环于 M5；系统托盘、原生文件选择的前端接线、交叉编译与 v3.0 发布归 M5 尾项/M6。
 - macOS 发布前需配置有效签名身份（`bundle.macOS.signingIdentity`），当前 bundle 仅 ad-hoc 签名；内存常驻 108.6 MiB 超过原定 50 MB 目标，见第 6 节。
 

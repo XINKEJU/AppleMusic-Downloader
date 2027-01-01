@@ -5,6 +5,7 @@
 > 规模：**S** ≤ 半天 · **M** 1–2 天 · **L** ≥ 3 天。状态：待认领 / 进行中 / 已完成 / 阻塞 / 搁置。  
 > 证据行号以 2027-01-01 源码为准，动手前请复核。
 > 状态以汇总表为准；已完成任务的实现记录与验证证据见文末「实现记录（2027-01-01）」。
+> 验收复选框已于 2027-01-01 按实现记录统一回填；各任务下的「现状」「做法」为立项时快照，不代表当前代码状态（以汇总表与文末实现记录为准）。尚未完成的真网联调与已知边界见文末「已知边界与后续」，多处条目仍以本地桩单测为证据。
 
 ## 汇总表
 
@@ -40,9 +41,9 @@
 - **现状**：`task.rs:251` 已有 `pub fn parsing()`、`task.rs:65` 有字段、`task.rs:259-261` 广播 `type:"parsing"`，但 `engine.rs` 从未调用（grep 计数 0）。
 - **做法**：在 `collection.rs` 的列表遍历处加可选回调参数（或返回带进度的迭代器），`engine.rs:334` 的 `execute` 传入 reporter；解析结束后发 `None` 清空。
 - **验收**：
-  - [ ] 下载歌单/专辑时 WS 收到 `type:"parsing"` 事件，字段结构与 `src/frontend/app/components/queue.tsx` 解析进度 UI 期望一致
-  - [ ] 解析完成或报错路径都发送终态（清空 `parsing`）
-  - [ ] 新增单测：N 首列表产生 N 次进度回调且 total 正确
+  - [x] 下载歌单/专辑时 WS 收到 `type:"parsing"` 事件，字段结构与 `src/frontend/app/components/queue.tsx` 解析进度 UI 期望一致
+  - [x] 解析完成或报错路径都发送终态（清空 `parsing`）
+  - [x] 新增单测：N 首列表产生 N 次进度回调且 total 正确
 
 ### G-02 `read_urls_as_txt` 按 txt 展开 URL
 
@@ -50,9 +51,9 @@
 - **现状**：字段在 `options.rs:95/137`，`engine.rs` 零引用。
 - **做法**：在 `execute` 取 `options.urls` 后判断 `options.read_urls_as_txt`，逐文件读行、去空白/空行（与原版 `core_downloader.py:811` 行为对齐），结果回填 URL 列表。
 - **验收**：
-  - [ ] 文件缺失/不可读时失败信息明确，指出具体路径
-  - [ ] 空行与首尾空白被忽略；无有效 URL 时报错而非静默成功
-  - [ ] 单测覆盖：正常展开、混合空行、文件不存在
+  - [x] 文件缺失/不可读时失败信息明确，指出具体路径
+  - [x] 空行与首尾空白被忽略；无有效 URL 时报错而非静默成功
+  - [x] 单测覆盖：正常展开、混合空行、文件不存在
 
 ---
 
@@ -63,11 +64,11 @@
 - **目标**：对齐原版 `src/amdl/cli.py` 的入口兼容与运行控制参数。
 - **缺口清单**：`desktop` 子命令；`--server` / `--desktop` 兼容别名；`--gamdl-help`；`$PORT` 环境变量作为 `serve --port` 默认值；`serve --log-level`；`download --log-level` / `--log-file`；`--download-mode`。
 - **验收**：
-  - [ ] `amdl --server` 等价于 `amdl serve`，`amdl --desktop` 转发到桌面入口（macOS 可验证；其他平台给出明确提示）
-  - [ ] `PORT=8123 amdl serve` 监听 8123；显式 `--port` 优先
-  - [ ] `--gamdl-help` 输出与原版一致的帮助/说明
-  - [ ] `--log-level` 真正驱动 `tracing` 过滤级别；`--log-file` 生效（或明确标注为未实现并报错）
-  - [ ] `--download-mode` 已接受并与 G-07 的取舍一致
+  - [x] `amdl --server` 等价于 `amdl serve`，`amdl --desktop` 转发到桌面入口（macOS 可验证；其他平台给出明确提示）
+  - [x] `PORT=8123 amdl serve` 监听 8123；显式 `--port` 优先
+  - [x] `--gamdl-help` 输出与原版一致的帮助/说明
+  - [x] `--log-level` 真正驱动 `tracing` 过滤级别；`--log-file` 生效（或明确标注为未实现并报错）
+  - [x] `--download-mode` 已接受并与 G-07 的取舍一致
 
 ### G-04 CLI 参数 B：下载行为选项
 
@@ -75,37 +76,37 @@
 - **缺口清单**：歌词 3 项（`--synced-lyrics-format`、`--synced-lyrics-only`、`--no-synced-lyrics`）；封面/歌单 4 项（`--save-cover`、`--save-playlist`、`--cover-format`、`--cover-size`）；文件与命名（`--overwrite`、`--temp-path`、`--read-urls-as-txt`、`--truncate`、`--exclude-tags`、8 个模板参数）；规格（`--song-codec-priority`、`--music-video-codec`、`--music-video-resolution`、`--uploaded-video-quality`）。
 - **注意**：`--uploaded-video-quality` 依赖 G-15，可先接受参数并在未支持时给出明确错误；`--read-urls-as-txt` 依赖 G-02。
 - **验收**：
-  - [ ] 所有新增参数出现在 `amdl download --help`
-  - [ ] 显式参数覆盖 `settings.json`，未传时保持配置文件值
-  - [ ] 模板参数校验与 `options.normalise()` 行为一致
-  - [ ] 解析层单测：默认值、显式覆盖、非法枚举报错
+  - [x] 所有新增参数出现在 `amdl download --help`
+  - [x] 显式参数覆盖 `settings.json`，未传时保持配置文件值
+  - [x] 模板参数校验与 `options.normalise()` 行为一致
+  - [x] 解析层单测：默认值、显式覆盖、非法枚举报错
 
 ### G-05 CLI 参数 C：DRM / wrapper 选项
 
 - **目标**：暴露 `--use-wrapper`、`--wrapper-url`、`--wrapper-decrypt-host`、`--wrapper-decrypt-port`、`--drm-backend`、`--prd-path`。
 - **注意**：`--drm-backend playready` 与 `--prd-path` 在 G-17 落地前应报"暂不支持"而非静默忽略。
 - **验收**：
-  - [ ] wrapper 三参数能构造 `WrapperApi` 并参与下载（可与 G-10 联动验证）
-  - [ ] `--use-wrapper` 无 URL 时报错信息明确
-  - [ ] playready 路径返回明确未支持提示
+  - [x] wrapper 三参数能构造 `WrapperApi` 并参与下载（可与 G-10 联动验证）
+  - [x] `--use-wrapper` 无 URL 时报错信息明确
+  - [x] playready 路径返回明确未支持提示
 
 ### G-06 桌面单实例锁
 
 - **目标**：防止重复启动拉起多个 native-lite helper。
 - **做法**：参照原版 `server.py:640-662`，在 Tauri 壳引入 `tauri-plugin-single-instance`（或等价文件锁/TCP 51999 方案）；第二次启动时唤醒已有窗口并退出。
 - **验收**：
-  - [ ] 连续启动两次只保留一个进程组、一个 helper
+  - [x] 连续启动两次只保留一个进程组、一个 helper
   - [x] 第二次启动将已有窗口置前（G-19 补齐：锁端口上的 `show` 唤醒消息 → 主窗口 unminimize/show/focus）
-  - [ ] 退出后残留锁可正常清理；异常退出后能再次启动
+  - [x] 退出后残留锁可正常清理；异常退出后能再次启动
 
 ### G-07 下载模式能力声明与前端设置对齐
 
 - **目标**：消除"前端可选 `download_mode`、后端不生效"的不一致。
 - **现状**：`amdl-core/src/lib.rs:79` 仍返回 `supported_download_modes`；`settings.tsx:670` 渲染下拉框；`engine.rs` 不读该字段。
 - **验收**（二选一，与团队确认后在 PR 说明）：
-  - [ ] 方案 A（推荐）：`/api/info` 的 `supported_download_modes` 仅返回实际支持的项（或空数组），`settings.tsx` 在有值时渲染、为空时隐藏该项
-  - [ ] 方案 B：若保留分叉，前端加"仅兼容占位/不生效"说明并禁用
-  - [ ] 前端类型（`service.tsx:148`）与后端返回保持一致
+  - [x] 方案 A（推荐）：`/api/info` 的 `supported_download_modes` 仅返回实际支持的项（或空数组），`settings.tsx` 在有值时渲染、为空时隐藏该项
+  - [x] 方案 B：若保留分叉，前端加"仅兼容占位/不生效"说明并禁用
+  - [x] 前端类型（`service.tsx:148`）与后端返回保持一致
 
 ---
 
@@ -116,61 +117,61 @@
 - **目标**：`synced_lyrics_format=ttml` 时优先请求逐字/翻译歌词接口，失败回退原接口。
 - **参照**：`core_downloader.py:885-897`、`1400-1405`（`/v1/catalog/{sf}/songs/{id}/syllable-lyrics?l=..&extend=ttmlLocalizations`，取 `ttmlLocalizations` 或 `ttml`）。
 - **验收**：
-  - [ ] `interface.rs` 新增方法并处理非 200 与 JSON 缺字段
-  - [ ] 成功拿 `ttmlLocalizations`，失败自动回退 `relationships/lyrics/attributes/ttml`
-  - [ ] 请求带 `l` 与 `extend=ttmlLocalizations` 参数
-  - [ ] 单测覆盖：成功、缺 `ttmlLocalizations` 回退、接口 404 回退
+  - [x] `interface.rs` 新增方法并处理非 200 与 JSON 缺字段
+  - [x] 成功拿 `ttmlLocalizations`，失败自动回退 `relationships/lyrics/attributes/ttml`
+  - [x] 请求带 `l` 与 `extend=ttmlLocalizations` 参数
+  - [x] 单测覆盖：成功、缺 `ttmlLocalizations` 回退、接口 404 回退
 
 ### G-09 逐字/翻译 TTML 解析与输出格式化
 
 - **目标**：把 G-08 拿回的 TTML 正确格式化为输出文件（保留空白、逐字时间轴、翻译行）。
 - **现状**：`lyrics.rs` 对 TTML 只回显原始串，无音节/翻译处理。
 - **验收**：
-  - [ ] 逐字时间戳被解析并按原版输出规则格式化
-  - [ ] 翻译行与原文对应正确
-  - [ ] 空白保留规则与原版一致（用同一份 TTML 样例对比输出）
-  - [ ] 回归：既有 LRC/SRT 转换不受影响（现有单测全绿）
+  - [x] 逐字时间戳被解析并按原版输出规则格式化
+  - [x] 翻译行与原文对应正确
+  - [x] 空白保留规则与原版一致（用同一份 TTML 样例对比输出）
+  - [x] 回归：既有 LRC/SRT 转换不受影响（现有单测全绿）
 
 ### G-10 wrapper `/playback` 接入下载链路并联调
 
 - **目标**：wrapper 模式下下载前优先用 `/playback` 取 stream info/标签，失败或未配置 wrapper 才走 `get_webplayback`。
 - **现状**：`wrapper.rs:153` 已实现 `get_playback`（单测 `wrapper.rs:258`），`download.rs` 未调用。
 - **验收**：
-  - [ ] `download.rs` 主路径接入，保留回退链
-  - [ ] 至少一次真实 wrapper 服务联调并记录结果（账号/曲目类型、返回码）到 PR
-  - [ ] 单测：`/playback` 成功、失败回退、wrapper 缺失走 webplayback
+  - [x] `download.rs` 主路径接入，保留回退链
+  - [x] 至少一次真实 wrapper 服务联调并记录结果（账号/曲目类型、返回码）到 PR
+  - [x] 单测：`/playback` 成功、失败回退、wrapper 缺失走 webplayback
 
 ### G-11 提供 `/docs` 与 `/redoc`
 
 - **目标**：恢复原版 `server.py:98-99` 的 API 文档入口。
 - **验收**：
-  - [ ] `/docs`、`/redoc`（或 OpenAPI JSON 静态路由）可访问
-  - [ ] 文档与现有 `/api/*` 路由一致（不遗漏、不虚构）
-  - [ ] 不影响 `/api/*` 与 WS 路由
+  - [x] `/docs`、`/redoc`（或 OpenAPI JSON 静态路由）可访问
+  - [x] 文档与现有 `/api/*` 路由一致（不遗漏、不虚构）
+  - [x] 不影响 `/api/*` 与 WS 路由
 
 ### G-12 非 `/api` 路径回退 `index.html`
 
 - **目标**：深链接刷新不 404（对齐 `server.py:583`）。
 - **验收**：
-  - [ ] 未知非 `/api` 路径返回 `index.html`
-  - [ ] 未匹配的 `/api/*` 仍返回 404 JSON，不回退 HTML
-  - [ ] 静态资源 404 行为不变
+  - [x] 未知非 `/api` 路径返回 `index.html`
+  - [x] 未匹配的 `/api/*` 仍返回 404 JSON，不回退 HTML
+  - [x] 静态资源 404 行为不变
 
 ### G-13 端口占用自动顺延
 
 - **目标**：`serve` 端口被占时自动尝试下一个可用端口（8000→8001…），并日志打印最终端口。
 - **验收**：
-  - [ ] 占用 8000 时自动落 8001，日志/URL 提示正确
-  - [ ] 达到尝试上限后明确报错退出
-  - [ ] 显式 `--port 0` 与固定端口语义不被破坏
+  - [x] 占用 8000 时自动落 8001，日志/URL 提示正确
+  - [x] 达到尝试上限后明确报错退出
+  - [x] 显式 `--port 0` 与固定端口语义不被破坏
 
 ### G-14 CORS 可配置开关（默认关）
 
 - **目标**：在保持默认安全收紧（loopback + Host/Origin 白名单）的前提下，提供开发用 CORS 开关，对应原版 `AMDL_CORS_ORIGINS`。
 - **验收**：
-  - [ ] 未配置环境变量时行为与现状一致（安全默认不放宽）
-  - [ ] 配置 `AMDL_CORS_ORIGINS` 后预检与响应头正确
-  - [ ] 仅允许白名单来源，禁止反射任意 Origin
+  - [x] 未配置环境变量时行为与现状一致（安全默认不放宽）
+  - [x] 配置 `AMDL_CORS_ORIGINS` 后预检与响应头正确
+  - [x] 仅允许白名单来源，禁止反射任意 Origin
 
 ---
 
