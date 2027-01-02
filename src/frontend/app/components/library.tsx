@@ -2,17 +2,16 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMounted } from "../clientEnv";
+import { useAppStore } from "../appStore";
 import { useI18n } from "../i18n";
 import { useToast } from "./Toast";
 import { canPlayTrack, usePlayer } from "../player";
 import {
-  ACCOUNT_CHANGED_EVENT,
   DEFAULT_FORM,
   apiUrl,
   classifyLoginError,
   clearCatalogHistory,
   exportLibrary,
-  fetchAccount,
   fetchCatalogHistory,
   fetchLibrary,
   isTauri,
@@ -21,7 +20,6 @@ import {
   searchCatalog,
   storefrontName,
   useSubmitTask,
-  type AccountStatus,
   type CatalogHistoryItem,
   type FormState,
   type LibrarySong,
@@ -74,8 +72,8 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   // content right after mount to avoid hydration mismatch.
   const mounted = useMounted();
 
-  // ── account ──
-  const [account, setAccount] = useState<AccountStatus | null>(null);
+  // ── account (shared with sidebar through AppStoreProvider) ──
+  const { account, setAccountStatus } = useAppStore();
   const [loggingIn, setLoggingIn] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -169,54 +167,25 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     }
   }, []);
 
-  const refreshAccount = useCallback(async () => {
-    const status = await fetchAccount();
-    setAccount(status);
-    if (status.logged_in) {
-      await loadLibrary(false);
-    } else {
-      setSongs([]);
-      setStorefront("");
-      setSelected(new Set());
-      try {
-        localStorage.removeItem(LIB_CACHE_KEY);
-      } catch {
-        /* ignore */
-      }
-    }
-  }, [loadLibrary]);
-
+  // React to the shared account status: load the library once login is
+  // confirmed, and clear cached songs only on a definitive logged-out result.
   useEffect(() => {
-    let cancelled = false;
+    if (!account) return;
     void Promise.resolve().then(() => {
-      if (!cancelled) void refreshAccount();
+      if (account.logged_in) {
+        void loadLibrary(false);
+      } else if (!account.cached) {
+        setSongs([]);
+        setStorefront("");
+        setSelected(new Set());
+        try {
+          localStorage.removeItem(LIB_CACHE_KEY);
+        } catch {
+          /* ignore */
+        }
+      }
     });
-    const onChange = () => {
-      void refreshAccount();
-    };
-    window.addEventListener(ACCOUNT_CHANGED_EVENT, onChange);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(ACCOUNT_CHANGED_EVENT, onChange);
-    };
-  }, [refreshAccount]);
-
-  // Persisted account snapshots render instantly; poll briefly until the
-  // background revalidation returns a definitive (non-cached) answer so an
-  // expired session still lands on the sign-in panel.
-  const accountRetryRef = useRef(0);
-  useEffect(() => {
-    if (account && !account.cached) {
-      accountRetryRef.current = 0;
-      return;
-    }
-    if (!account?.logged_in || !account.cached || accountRetryRef.current >= 4) return;
-    const timer = window.setTimeout(() => {
-      accountRetryRef.current += 1;
-      refreshAccount();
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [account, refreshAccount]);
+  }, [account, loadLibrary]);
 
   // Recent catalog searches live in SQLite; refresh whenever the tab opens or
   // a new first page is recorded.
@@ -350,7 +319,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     setLoggingOut(true);
     try {
       await logoutAppleId();
-      setAccount({ logged_in: false, reason: "not_configured" });
+      setAccountStatus({ logged_in: false, reason: "not_configured" });
       setSongs([]);
       setStorefront("");
       setSelected(new Set());
@@ -363,7 +332,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     } finally {
       setLoggingOut(false);
     }
-  }, [t, toast]);
+  }, [setAccountStatus, t, toast]);
 
   // ── derived lists ──
   const sourceList = mode === "library" ? songs : catalogSongs;

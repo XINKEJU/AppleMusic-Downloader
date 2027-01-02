@@ -4,15 +4,13 @@ import { useState, useEffect, useCallback, useRef, type ReactNode } from "react"
 import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import { usePlayer } from "../player";
+import { useAppStore } from "../appStore";
 import {
   apiUrl,
   useBackendStatus,
   useCheckUpdate,
   type UpdateInfo,
-  fetchAccount,
   storefrontName,
-  ACCOUNT_CHANGED_EVENT,
-  type AccountStatus,
   type NativeStatus,
 } from "../service";
 import {
@@ -104,17 +102,12 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
   const { updateInfo, checking, check } = useCheckUpdate();
   const toast = useToast();
   const { openFolder } = useFolderActions();
+  const { account } = useAppStore();
   const [showModal, setShowModal] = useState(false);
-  const [account, setAccount] = useState<AccountStatus | null>(null);
   const [nativeStatus, setNativeStatus] = useState<NativeStatus | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
   const [activeTasks, setActiveTasks] = useState(0);
-  const accountRetryRef = useRef(0);
   const footerRef = useRef<HTMLDivElement | null>(null);
-
-  const refreshAccount = useCallback(() => {
-    fetchAccount().then(setAccount).catch(() => {});
-  }, []);
 
   const refreshNative = useCallback(() => {
     fetch(apiUrl("/api/native/status"))
@@ -128,7 +121,6 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
   useEffect(() => {
     checkBackend();
     check();
-    refreshAccount();
     fetch(apiUrl("/api/tasks"))
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -137,18 +129,13 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
         }
       })
       .catch(() => {});
-    const onAccount = () => refreshAccount();
     const onTasks = (event: Event) => {
       const count = (event as CustomEvent<number>).detail;
       if (typeof count === "number") setActiveTasks(count);
     };
-    window.addEventListener(ACCOUNT_CHANGED_EVENT, onAccount);
     window.addEventListener(TASKS_CHANGED_EVENT, onTasks);
-    return () => {
-      window.removeEventListener(ACCOUNT_CHANGED_EVENT, onAccount);
-      window.removeEventListener(TASKS_CHANGED_EVENT, onTasks);
-    };
-  }, [check, checkBackend, refreshAccount]);
+    return () => window.removeEventListener(TASKS_CHANGED_EVENT, onTasks);
+  }, [check, checkBackend]);
 
   useEffect(() => {
     if (!accountOpen) return;
@@ -166,21 +153,6 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
       window.removeEventListener("keydown", onKey);
     };
   }, [accountOpen, refreshNative]);
-
-  // A persisted snapshot is shown immediately; poll briefly until the
-  // background validation returns a definitive (non-cached) result.
-  useEffect(() => {
-    if (account && !account.cached) {
-      accountRetryRef.current = 0;
-      return;
-    }
-    if (!account?.logged_in || !account.cached || accountRetryRef.current >= 4) return;
-    const timer = window.setTimeout(() => {
-      accountRetryRef.current += 1;
-      refreshAccount();
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [account, refreshAccount]);
 
   const handleVersionClick = async () => {
     if (updateInfo?.has_update) {
