@@ -412,8 +412,8 @@ pub async fn serve_listener(
     {
         let warm = state.clone();
         tokio::spawn(async move { library::warm_account(&warm).await; });
-        let warm = state.clone();
-        tokio::spawn(async move { library::warm_catalog_api(&warm).await; });
+        // Catalog client is built lazily on first search/lyrics request instead
+        // of scraping a developer token on every launch.
         let warm = state.clone();
         let native = state.native.clone();
         tokio::spawn(async move {

@@ -34,6 +34,9 @@ const ACCOUNT_TTL: Duration = Duration::from_secs(600);
 /// shown immediately after a restart while a background check revalidates it.
 const ACCOUNT_SNAPSHOT_META: &str = "account_status";
 const ACCOUNT_SNAPSHOT_TTL_SECS: i64 = 30 * 24 * 3600;
+/// A fresh persisted snapshot answers `/api/account` without any Apple call.
+/// Only revalidate in the background once it is older than this threshold.
+const ACCOUNT_REVALIDATE_AFTER_SECS: i64 = 6 * 3600;
 const LIBRARY_TTL: Duration = Duration::from_secs(1800);
 /// How long an anonymous/cookie-backed catalog client (developer token) is
 /// reused. Scraping a fresh developer token takes several seconds, so keep it
@@ -206,6 +209,17 @@ fn persisted_account(state: &AppState, key: &str) -> Option<Value> {
     decode_account_snapshot(&raw, key, now_secs())
 }
 
+/// Persisted snapshot together with its age in seconds.
+fn persisted_account_with_age(state: &AppState, key: &str) -> Option<(Value, i64)> {
+    let raw = state.db.get_meta(ACCOUNT_SNAPSHOT_META)?;
+    let checked_at = serde_json::from_str::<Value>(&raw)
+        .ok()?
+        .get("checked_at")
+        .and_then(Value::as_i64)?;
+    let payload = decode_account_snapshot(&raw, key, now_secs())?;
+    Some((payload, now_secs().saturating_sub(checked_at)))
+}
+
 fn store_account_snapshot(state: &AppState, key: &str, payload: &Value) {
     let encoded = encode_account_snapshot(key, payload, now_secs());
     if let Err(err) = state.db.set_meta(ACCOUNT_SNAPSHOT_META, &encoded) {
@@ -271,15 +285,15 @@ async fn fetch_account_status(
     }
 }
 
-/// Best-effort startup warm-up: revalidate the signed-in account in the
-/// background (and populate the snapshot for the next launch) so the UI never
-/// waits on the developer-token scrape.
+/// Best-effort startup warm-up: only perform an Apple validation when no
+/// persisted account snapshot exists. A fresh snapshot answers `/api/account`
+/// offline, so ordinary launches make zero external requests.
 pub async fn warm_account(state: &AppState) {
     let (_raw, Some(path)) = cookies_from_settings() else {
         return;
     };
     let key = path.to_string_lossy().to_string();
-    if memory_account(state, &key).is_some() {
+    if memory_account(state, &key).is_some() || persisted_account(state, &key).is_some() {
         return;
     }
     if let Err(err) = fetch_account_status(state, key, path).await {
@@ -308,10 +322,15 @@ pub async fn account_status(State(state): State<AppState>) -> Response {
         return Json(payload).into_response();
     }
 
-    // Persisted answer from a previous launch: show it immediately and
-    // revalidate in the background. If validation fails with an auth error the
-    // snapshot is cleared and the frontend's follow-up fetch sees logged_out.
-    if let Some(payload) = persisted_account(&state, &key) {
+    // Persisted answer from a previous launch: fresh snapshots answer locally
+    // with no Apple call. Only stale snapshots trigger background revalidation.
+    if let Some((mut payload, age)) = persisted_account_with_age(&state, &key) {
+        if age < ACCOUNT_REVALIDATE_AFTER_SECS {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.remove("cached");
+            }
+            return Json(payload).into_response();
+        }
         let warm = state.clone();
         let warm_key = key.clone();
         let warm_path = path.clone();

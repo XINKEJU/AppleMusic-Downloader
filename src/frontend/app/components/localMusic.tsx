@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMounted } from "../clientEnv";
+import { useClientSnapshot, useMounted } from "../clientEnv";
+import { readSnapshot, writeSnapshot } from "../snapshotStore";
 import { useI18n } from "../i18n";
 import { useToast } from "./Toast";
 import { canPlayTrack, usePlayer } from "../player";
@@ -20,7 +21,7 @@ import {
   useFolderActions,
 } from "../desktop";
 import { ExportIcon, FolderIcon, ImportIcon } from "./icons";
-import { HeroMusicGlyph, RowSkeleton, SongArtwork } from "./LibraryBits";
+import { HeroArtwork, RowSkeleton, SongArtwork } from "./LibraryBits";
 import { fmtTime, type SortDir, type SortKey } from "../libraryUtils";
 
 const VIEW_KEY = "amdl_local_view_v1";
@@ -62,8 +63,14 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
   const mounted = useMounted();
   const [saved] = useState(readView);
 
-  const [tracks, setTracks] = useState<LocalTrack[]>([]);
-  const [loading, setLoading] = useState(false);
+  const tracksSnap = useClientSnapshot(
+    () => readSnapshot<LocalTrack[]>("local_tracks", { maxAgeMs: 7 * 24 * 3600 * 1000 }),
+    () => null,
+  );
+  const [liveTracks, setLiveTracks] = useState<LocalTrack[] | null>(null);
+  const tracks = useMemo(() => liveTracks ?? tracksSnap?.data ?? [], [liveTracks, tracksSnap]);
+  const [loadingRaw, setLoading] = useState(false);
+  const loading = loadingRaw && tracks.length === 0;
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState(typeof saved.search === "string" ? saved.search : "");
   const [sortBy, setSortBy] = useState<SortKey>(isSortKey(saved.sortBy) ? saved.sortBy : "default");
@@ -93,13 +100,14 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
     setError(null);
     try {
       const data = await fetchLocalTracks(refresh);
-      setTracks(data.tracks);
+      setLiveTracks(data.tracks);
+      writeSnapshot("local_tracks", data.tracks);
     } catch (err) {
-      setError(errorText(err));
+      if (tracks.length === 0) setError(errorText(err));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [tracks.length]);
 
   useEffect(() => {
     let cancelled = false;
@@ -299,7 +307,9 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
   const handleRemove = async (track: LocalTrack) => {
     try {
       await removeLocalTrack(track.id);
-      setTracks((prev) => prev.filter((s) => s.id !== track.id));
+      const next = tracks.filter((s) => s.id !== track.id);
+      setLiveTracks(next);
+      writeSnapshot("local_tracks", next);
       toast.success(t("local.removed", { title: track.title }));
     } catch (err) {
       toast.error(t("local.remove_failed", { detail: errorText(err) }));
@@ -311,9 +321,9 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
       <div className="content-surface">
         <div className="page-wrap">
           <section className="hero">
-            <div className="hero-art art-red"><HeroMusicGlyph /></div>
+            <HeroArtwork items={[]} variant="local" />
             <div className="hero-meta">
-              <div className="eyebrow mb-1.5">Apple Music</div>
+              <div className="eyebrow mb-1.5">{t("hero.eyebrow.local")}</div>
               <h1 className="hero-title">{t("nav.local")}</h1>
               <p className="hero-sub">{t("local.hero_empty_sub")}</p>
             </div>
@@ -442,9 +452,9 @@ export default function LocalMusic({ onNavigate }: { onNavigate?: (id: string) =
     <div className="content-surface">
       <div className="page-wrap">
         <section className="hero">
-          <div className="hero-art art-red"><HeroMusicGlyph /></div>
+          <HeroArtwork items={tracks.slice(0, 9)} variant="local" />
           <div className="hero-meta">
-            <div className="eyebrow mb-1.5">Apple Music</div>
+            <div className="eyebrow mb-1.5">{t("hero.eyebrow.local")}</div>
             <h1 className="hero-title">{t("local.title")}</h1>
             <p className="hero-sub">
               {tracks.length > 0

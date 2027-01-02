@@ -8,12 +8,12 @@ import type { ReactNode } from "react";
 
 export default function Providers({ children }: { children: ReactNode }) {
   return (
-    <ThemeProvider>
-      <I18nProvider>
-        <ToastProvider>
-          <AppStoreProvider>{children}</AppStoreProvider>
-        </ToastProvider>
-      </I18nProvider>
-    </ThemeProvider>
+    <AppStoreProvider>
+      <ThemeProvider>
+        <I18nProvider>
+          <ToastProvider>{children}</ToastProvider>
+        </I18nProvider>
+      </ThemeProvider>
+    </AppStoreProvider>
   );
 }

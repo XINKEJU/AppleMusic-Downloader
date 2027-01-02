@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
-import { apiUrl, useTasks, useCancelTask, useTaskLogs, useItemProgress, type ItemProgress } from "../service";
+import { useCancelTask, useTaskLogs, useItemProgress, type ItemProgress } from "../service";
 import { useI18n } from "../i18n";
-import type { TaskInfo, TaskListResponse } from "../service";
+import { useAppStore } from "../appStore";
+import type { TaskInfo } from "../service";
 import { notifyLocalLibraryChanged, notifyTasksChanged, useFolderActions } from "../desktop";
 import { FolderIcon } from "./icons";
 
@@ -63,8 +64,8 @@ function statusBadgeClass(status: string): string {
 export default function Queue() {
   const { t } = useI18n();
   const { openFolder } = useFolderActions();
-  const { tasks, refresh: baseRefresh } = useTasks();
-  const cancelTask = useCancelTask(baseRefresh);
+  const { tasks, refreshTasks } = useAppStore();
+  const cancelTask = useCancelTask(() => { void refreshTasks(); });
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -72,13 +73,11 @@ export default function Queue() {
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch(apiUrl("/api/tasks"));
-      if (!res.ok) return;
-      const data = (await res.json()) as TaskListResponse;
+      const list = await refreshTasks();
       const prev = prevStatusRef.current;
       const next = new Map<string, string>();
       let newlyCompleted = false;
-      for (const task of data.tasks) {
+      for (const task of list) {
         next.set(task.id, task.status);
         const before = prev.get(task.id);
         if (before && before !== "completed" && task.status === "completed") {
@@ -86,13 +85,12 @@ export default function Queue() {
         }
       }
       prevStatusRef.current = next;
-      baseRefresh();
-      notifyTasksChanged(data.tasks.filter((task) => task.status === "running" || task.status === "pending").length);
+      notifyTasksChanged(list.filter((task) => task.status === "running" || task.status === "pending").length);
       if (newlyCompleted) notifyLocalLibraryChanged();
     } catch {
       /* backend not ready */
     }
-  }, [baseRefresh]);
+  }, [refreshTasks]);
 
   const hasActive = tasks.some((task) => task.status === "running" || task.status === "pending");
 

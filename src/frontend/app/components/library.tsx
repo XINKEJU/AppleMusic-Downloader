@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMounted } from "../clientEnv";
+import { useClientSnapshot, useMounted } from "../clientEnv";
 import { useAppStore } from "../appStore";
 import { useI18n } from "../i18n";
 import { useToast } from "./Toast";
@@ -43,8 +43,7 @@ import {
 } from "../libraryUtils";
 import { ExportIcon } from "./icons";
 import {
-  HeroMusicGlyph,
-  HeroSearchGlyph,
+  HeroArtwork,
   RowSkeleton,
   SongArtwork,
 } from "./LibraryBits";
@@ -77,10 +76,12 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
   const [loggingIn, setLoggingIn] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
-  // ── library (hydrated from the last cached snapshot when available) ──
-  const [initialLib] = useState(readLibraryCache);
-  const [songs, setSongs] = useState<LibrarySong[]>(initialLib?.songs ?? []);
-  const [storefront, setStorefront] = useState(initialLib?.storefront ?? "");
+  // ── library (hydration-safe snapshot shown on first paint) ──
+  const libSnap = useClientSnapshot(() => readLibraryCache(), () => null);
+  const [liveSongs, setLiveSongs] = useState<LibrarySong[] | null>(null);
+  const [liveStorefront, setLiveStorefront] = useState<string | null>(null);
+  const songs = useMemo(() => liveSongs ?? libSnap?.songs ?? [], [liveSongs, libSnap]);
+  const storefront = liveStorefront ?? libSnap?.storefront ?? "";
   const [libLoading, setLibLoading] = useState(false);
   const [libError, setLibError] = useState<string | null>(null);
 
@@ -156,11 +157,11 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     setLibError(null);
     try {
       const data = await fetchLibrary(refresh);
-      setSongs(data.songs);
-      setStorefront(data.storefront);
+      setLiveSongs(data.songs);
+      setLiveStorefront(data.storefront);
       writeLibraryCache({ songs: data.songs, storefront: data.storefront });
     } catch (err) {
-      setSongs([]);
+      setLiveSongs([]);
       setLibError(err instanceof Error ? err.message : String(err));
     } finally {
       setLibLoading(false);
@@ -175,8 +176,8 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
       if (account.logged_in) {
         void loadLibrary(false);
       } else if (!account.cached) {
-        setSongs([]);
-        setStorefront("");
+        setLiveSongs([]);
+        setLiveStorefront("");
         setSelected(new Set());
         try {
           localStorage.removeItem(LIB_CACHE_KEY);
@@ -320,8 +321,8 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     try {
       await logoutAppleId();
       setAccountStatus({ logged_in: false, reason: "not_configured" });
-      setSongs([]);
-      setStorefront("");
+      setLiveSongs([]);
+      setLiveStorefront("");
       setSelected(new Set());
       try {
         localStorage.removeItem(LIB_CACHE_KEY);
@@ -671,11 +672,9 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
       <div className="content-surface">
         <div className="page-wrap">
           <section className="hero">
-            <div className="hero-art art-red">
-              <HeroMusicGlyph />
-            </div>
+            <HeroArtwork items={[]} />
             <div className="hero-meta">
-              <div className="eyebrow mb-1.5">Apple Music</div>
+              <div className="eyebrow mb-1.5">{t("hero.eyebrow.library")}</div>
               <h1 className="hero-title">{t("nav.library")}</h1>
               <p className="hero-sub">{t("library.hero_empty_sub")}</p>
             </div>
@@ -690,11 +689,14 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
     <div className="content-surface">
       <div className="page-wrap">
         <section className="hero">
-          <div className={`hero-art ${mode === "library" ? "art-red" : "art-blue"}`}>
-            {mode === "library" ? <HeroMusicGlyph /> : <HeroSearchGlyph />}
-          </div>
+          <HeroArtwork
+            items={mode === "library" ? songs.slice(0, 9) : catalogSongs.slice(0, 9)}
+            variant={mode === "library" ? "library" : "catalog"}
+          />
           <div className="hero-meta">
-            <div className="eyebrow mb-1.5">Apple Music</div>
+            <div className="eyebrow mb-1.5">
+              {t(mode === "library" ? "hero.eyebrow.library" : "hero.eyebrow.catalog")}
+            </div>
             <h1 className="hero-title">{heroTitle}</h1>
             <p className="hero-sub">{heroSub}</p>
             {mode === "library" && libraryVisible && songs.length > 0 && (

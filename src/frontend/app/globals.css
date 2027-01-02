@@ -290,11 +290,17 @@ a:focus-visible {
     var(--content-bg);
 }
 
+@keyframes surface-fade {
+  from { opacity: 0.35; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 .page-wrap {
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
   padding: 26px 36px 52px;
+  animation: surface-fade 0.24s var(--ease-out-expo) both;
 }
 .page-wrap.is-narrow {
   max-width: 900px;
@@ -311,11 +317,10 @@ a:focus-visible {
    ══════════════════════════════════════════════════════════════ */
 
 .eyebrow {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-dim);
 }
 
 .page-header {
@@ -399,6 +404,42 @@ a:focus-visible {
   position: relative;
   z-index: 1;
   filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.28));
+}
+
+/* Album-art mosaic: subtle glass sheen + inner hairline for a native feel. */
+.hero-mosaic {
+  background: linear-gradient(145deg, #2b2b31, #141418);
+}
+.hero-mosaic-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  gap: 1.5px;
+  width: 100%;
+  height: 100%;
+  padding: 1.5px;
+}
+.hero-mosaic-tile {
+  position: relative;
+  overflow: hidden;
+  border-radius: 2px;
+}
+.hero-mosaic-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.hero-mosaic-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.16), transparent 44%, rgba(0, 0, 0, 0.18));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  pointer-events: none;
+}
+.hero-mosaic.is-catalog {
+  background: linear-gradient(145deg, #1d3b5c, #0f1d2e);
+  color: #e8f2ff;
 }
 
 .hero-meta {
@@ -501,12 +542,13 @@ a:focus-visible {
   font-weight: 600;
   letter-spacing: 0.005em;
   cursor: pointer;
-  box-shadow: 0 8px 20px -10px var(--accent-glow);
+  box-shadow: 0 8px 20px -10px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.24);
   transition: background 0.16s var(--ease-spring), transform 0.16s var(--ease-spring),
     box-shadow 0.16s var(--ease-spring), opacity 0.16s var(--ease-spring);
 }
 .btn-primary:hover {
   background: var(--accent-hover);
+  box-shadow: 0 10px 24px -10px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 .btn-primary:active {
   transform: scale(0.97);
@@ -533,12 +575,15 @@ a:focus-visible {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 0.5px var(--panel-border);
   transition: background 0.16s var(--ease-spring), color 0.16s var(--ease-spring),
-    transform 0.12s var(--ease-spring-snappy), opacity 0.16s var(--ease-spring);
+    transform 0.12s var(--ease-spring-snappy), box-shadow 0.16s var(--ease-spring),
+    opacity 0.16s var(--ease-spring);
 }
 .btn-secondary:hover:not(:disabled) {
   background: var(--control-hover);
   color: var(--text-heading);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 0 0 0.5px var(--panel-border-strong);
 }
 .btn-secondary:active:not(:disabled) {
   transform: scale(0.97);
@@ -1239,7 +1284,25 @@ input[type="checkbox"]:indeterminate::after {
   font-size: 11.5px;
 }
 .account-popover-row + .account-popover-row { border-top: 1px solid var(--divider); }
+.account-popover-row.is-muted .account-popover-key { color: var(--text-muted); font-size: 10.5px; }
 .account-popover-key { color: var(--text-dim); flex: none; }
+.account-offline-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px 6px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 10.5px;
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+.account-offline-pill .account-dot {
+  width: 5px;
+  height: 5px;
+  background: var(--warn);
+  box-shadow: none;
+}
 .account-popover-val {
   display: inline-flex;
   align-items: center;

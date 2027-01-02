@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useCallback, useEffect, type ReactNode } from "react";
 import { createPersistedStore } from "./clientEnv";
-import { apiUrl } from "./service";
+import { useAppStore } from "./appStore";
 
 // ── 翻译键 ──────────────────────────────────────────────────
 
@@ -324,11 +324,16 @@ const zh: Record<string, string> = {
   "sidebar.language.en": "Switch to English",
   "sidebar.version": "版本 {version}",
   "sidebar.new_version": "有新版本",
+  "hero.eyebrow.library": "音乐资料库",
+  "hero.eyebrow.local": "本地音乐",
+  "hero.eyebrow.catalog": "在线曲库",
+  "account.offline": "离线 · 显示缓存",
+  "account.popover.synced": "上次同步 {time}",
   "account.popover.title": "Apple ID",
   "account.popover.web": "资料库",
-  "account.popover.native": "Dolby Atmos",
-  "account.popover.native_on": "已登录",
-  "account.popover.native_off": "未登录",
+  "account.popover.native": "原生音质",
+  "account.popover.native_on": "已就绪",
+  "account.popover.native_off": "未启用",
   "account.popover.manage": "管理 Apple ID",
   "account.popover.checking": "正在检查…",
 };
@@ -651,11 +656,16 @@ const en: Record<string, string> = {
   "sidebar.language.en": "Switch to English",
   "sidebar.version": "Version {version}",
   "sidebar.new_version": "New",
+  "hero.eyebrow.library": "Music Library",
+  "hero.eyebrow.local": "Local Music",
+  "hero.eyebrow.catalog": "Catalog",
+  "account.offline": "Offline · cached",
+  "account.popover.synced": "Last synced {time}",
   "account.popover.title": "Apple ID",
   "account.popover.web": "Library",
-  "account.popover.native": "Dolby Atmos",
-  "account.popover.native_on": "Signed in",
-  "account.popover.native_off": "Not signed in",
+  "account.popover.native": "Native Audio",
+  "account.popover.native_on": "Ready",
+  "account.popover.native_off": "Unavailable",
   "account.popover.manage": "Manage Apple ID",
   "account.popover.checking": "Checking…",
 };
@@ -694,36 +704,24 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   // setting takes precedence.
   const locale = localeStore.useValue();
 
-  // 启动时恢复 locale：先读 localStorage，再以后端设置为准
+  const { settings, updateSetting } = useAppStore();
+
+  // Follow the shared settings store instead of issuing a separate
+  // `/api/settings` request on mount. `ui_language` controls UI + native menu;
+  // `language` is exclusively for download metadata.
   useEffect(() => {
-    let cancelled = false;
-    fetch(apiUrl("/api/settings"))
-      .then((r) => r.json())
-      .then((data) => {
-        if (cancelled) return;
-        // `ui_language` controls UI + native menu; `language` is exclusively
-        // for Apple Music download metadata and must never switch the UI.
-        const raw = data?.ui_language ?? data?.language;
-        if (typeof raw === "string" && raw.trim()) {
-          localeStore.set(raw.trim().toLowerCase().startsWith("zh") ? "zh" : "en");
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    const raw = settings.ui_language ?? settings.language;
+    if (typeof raw === "string" && raw.trim()) {
+      localeStore.set(raw.trim().toLowerCase().startsWith("zh") ? "zh" : "en");
+    }
+  }, [settings.ui_language, settings.language]);
 
   const changeLocale = useCallback((l: string) => {
     const next: Locale = l === "en" ? "en" : "zh";
     localeStore.set(next);
     // Only write `ui_language`: never overwrite the download metadata language.
-    fetch(apiUrl("/api/settings"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ui_language: next === "zh" ? "zh-CN" : "en-US" }),
-    }).catch(() => {});
-  }, []);
+    updateSetting("ui_language", next === "zh" ? "zh-CN" : "en-US");
+  }, [updateSetting]);
 
   const t = useCallback(
     (key: string, vars?: Record<string, string | number>) => {

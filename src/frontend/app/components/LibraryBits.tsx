@@ -56,6 +56,65 @@ export function RowSkeleton({ rows = 6 }: { rows?: number }) {
   );
 }
 
+export interface HeroTile {
+  id: string;
+  title: string;
+  artwork_url?: string | null;
+}
+
+/** Album-cover mosaic used by the library hero instead of a flat brand tile. */
+export function HeroArtwork({
+  items,
+  variant = "library",
+}: {
+  items: HeroTile[];
+  variant?: "library" | "local" | "catalog";
+}) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const tiles = items.slice(0, 9);
+  const slots = Array.from({ length: 9 }, (_, i) => tiles[i % Math.max(tiles.length, 1)]);
+
+  return (
+    <div className={`hero-art hero-mosaic is-${variant}`} aria-hidden="true">
+      {tiles.length > 0 ? (
+        <div className="hero-mosaic-grid">
+          {slots.map((tile, i) => {
+            const src = tile?.artwork_url ? mediaUrl(tile.artwork_url) : null;
+            const showImg = !!src && failedUrl !== src;
+            return (
+              <div
+                key={`${tile?.id ?? "tile"}-${i}`}
+                className="hero-mosaic-tile"
+                style={{
+                  background: showImg
+                    ? undefined
+                    : artGradient({ id: tile?.id ?? String(i), title: tile?.title ?? "" } as LibrarySong),
+                }}
+              >
+                {showImg ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={src}
+                    alt=""
+                    loading="eager"
+                    decoding="async"
+                    onError={() => setFailedUrl(src)}
+                  />
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : variant === "catalog" ? (
+        <HeroSearchGlyph />
+      ) : (
+        <HeroMusicGlyph />
+      )}
+      <span className="hero-mosaic-sheen" />
+    </div>
+  );
+}
+
 export function HeroMusicGlyph() {
   return (
     <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">

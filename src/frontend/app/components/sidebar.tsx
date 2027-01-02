@@ -1,17 +1,15 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useI18n } from "../i18n";
 import { useTheme } from "../theme";
 import { usePlayer } from "../player";
 import { useAppStore } from "../appStore";
 import {
-  apiUrl,
   useBackendStatus,
   useCheckUpdate,
   type UpdateInfo,
   storefrontName,
-  type NativeStatus,
 } from "../service";
 import {
   TASKS_CHANGED_EVENT,
@@ -102,44 +100,30 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
   const { updateInfo, checking, check } = useCheckUpdate();
   const toast = useToast();
   const { openFolder } = useFolderActions();
-  const { account } = useAppStore();
+  const { account, tasks, refreshTasks, nativeStatus, refreshNativeStatus, offline, syncedAt } = useAppStore();
   const [showModal, setShowModal] = useState(false);
-  const [nativeStatus, setNativeStatus] = useState<NativeStatus | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
-  const [activeTasks, setActiveTasks] = useState(0);
   const footerRef = useRef<HTMLDivElement | null>(null);
-
-  const refreshNative = useCallback(() => {
-    fetch(apiUrl("/api/native/status"))
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: NativeStatus | null) => {
-        if (data) setNativeStatus(data);
-      })
-      .catch(() => {});
-  }, []);
+  const activeTasks = tasks.filter((task) => task.status === "running" || task.status === "pending").length;
 
   useEffect(() => {
     checkBackend();
-    check();
-    fetch(apiUrl("/api/tasks"))
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (Array.isArray(data?.tasks)) {
-          setActiveTasks(data.tasks.filter((task: { status?: string }) => task.status === "running" || task.status === "pending").length);
-        }
-      })
-      .catch(() => {});
-    const onTasks = (event: Event) => {
-      const count = (event as CustomEvent<number>).detail;
-      if (typeof count === "number") setActiveTasks(count);
+    const timer = window.setTimeout(() => {
+      void check(false);
+    }, 15000);
+    const onTasks = () => {
+      void refreshTasks();
     };
     window.addEventListener(TASKS_CHANGED_EVENT, onTasks);
-    return () => window.removeEventListener(TASKS_CHANGED_EVENT, onTasks);
-  }, [check, checkBackend]);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(TASKS_CHANGED_EVENT, onTasks);
+    };
+  }, [check, checkBackend, refreshTasks]);
 
   useEffect(() => {
     if (!accountOpen) return;
-    refreshNative();
+    void refreshNativeStatus();
     const onPointer = (event: MouseEvent) => {
       if (!footerRef.current?.contains(event.target as Node)) setAccountOpen(false);
     };
@@ -152,7 +136,7 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
       window.removeEventListener("mousedown", onPointer);
       window.removeEventListener("keydown", onKey);
     };
-  }, [accountOpen, refreshNative]);
+  }, [accountOpen, refreshNativeStatus]);
 
   const handleVersionClick = async () => {
     if (updateInfo?.has_update) {
@@ -305,6 +289,18 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
                   {nativeStatus === null ? t("account.popover.checking") : nativeReady ? t("account.popover.native_on") : t("account.popover.native_off")}
                 </span>
               </div>
+              {syncedAt && (
+                <div className="account-popover-row is-muted">
+                  <span className="account-popover-key">
+                    {t("account.popover.synced", {
+                      time: new Date(syncedAt).toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      }),
+                    })}
+                  </span>
+                </div>
+              )}
               <button type="button" className="account-popover-action" onClick={manageAccount}>
                 <PersonIcon size={13} />
                 <span>{t("account.popover.manage")}</span>
@@ -312,6 +308,13 @@ export default function Sidebar({ active, onNavigate }: { active: string; onNavi
                   <polyline points="9 18 15 12 9 6" />
                 </svg>
               </button>
+            </div>
+          )}
+
+          {offline && (
+            <div className="account-offline-pill" role="status">
+              <span className="account-dot" />
+              <span>{t("account.offline")}</span>
             </div>
           )}
 

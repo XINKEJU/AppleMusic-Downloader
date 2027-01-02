@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useCallback, useEffect } from "react";
+import { useClientSnapshot } from "./clientEnv";
+import { readSnapshot, writeSnapshot } from "./snapshotStore";
 
 declare global {
   interface Window {
@@ -49,6 +51,10 @@ export interface FormState {
   synced_lyrics_format: string;
   synced_lyrics_only: boolean;
   language: string;
+  /** UI appearance, also mirrored to `amdl_theme` for first paint. */
+  theme?: string;
+  /** UI language ("zh-CN" / "en-US"), distinct from download metadata `language`. */
+  ui_language?: string;
   overwrite: boolean;
   save_cover: boolean;
   save_playlist: boolean;
@@ -325,22 +331,6 @@ export function useSubmitTask(onSuccess?: () => void) {
 
 // ── 任务列表 ──────────────────────────────────────────────────
 
-export function useTasks() {
-  const [tasks, setTasks] = useState<TaskInfo[]>([]);
-
-  const refresh = useCallback(async () => {
-    try {
-      const res = await fetch(apiUrl("/api/tasks"));
-      const data = (await res.json()) as TaskListResponse;
-      setTasks(data.tasks);
-    } catch {
-      /* backend not ready */
-    }
-  }, []);
-
-  return { tasks, refresh };
-}
-
 // ── 单个任务详情（按需拉取日志） ─────────────────────────────
 
 export function useTaskLogs(taskId: string | null) {
@@ -470,16 +460,23 @@ export interface UpdateInfo {
 }
 
 export function useCheckUpdate() {
+  const cached = useClientSnapshot(
+    () => readSnapshot<UpdateInfo>("update", { maxAgeMs: 6 * 3600 * 1000 }),
+    () => null,
+  );
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
+  const resolved = updateInfo ?? cached?.data ?? null;
 
   const check = useCallback(async (force = false) => {
+    if (!force && resolved) return resolved;
     setChecking(true);
     try {
       const res = await fetch(apiUrl(`/api/system/check-update${force ? "?force=true" : ""}`));
       if (res.ok) {
         const data = (await res.json()) as UpdateInfo;
         setUpdateInfo(data);
+        writeSnapshot("update", data);
         return data;
       }
     } catch {
@@ -488,9 +485,9 @@ export function useCheckUpdate() {
       setChecking(false);
     }
     return null;
-  }, []);
+  }, [resolved]);
 
-  return { updateInfo, checking, check };
+  return { updateInfo: resolved, checking, check };
 }
 // ── Tauri 桌面桥接 ────────────────────────────────────────────
 
