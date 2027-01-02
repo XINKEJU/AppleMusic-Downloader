@@ -43,18 +43,26 @@ export function readView(): SavedView {
   }
 }
 
+let libraryCacheMemo: { raw: string; value: LibraryCache } | null = null;
+
 /** Last successfully loaded library, shown instantly on next visit. */
 export function readLibraryCache(): LibraryCache | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = localStorage.getItem(LIB_CACHE_KEY);
-    if (!raw) return null;
+    if (!raw) {
+      libraryCacheMemo = null;
+      return null;
+    }
+    if (libraryCacheMemo && libraryCacheMemo.raw === raw) return libraryCacheMemo.value;
     const data = JSON.parse(raw) as Partial<LibraryCache>;
     if (!Array.isArray(data.songs)) return null;
-    return {
+    const value: LibraryCache = {
       songs: data.songs,
       storefront: typeof data.storefront === "string" ? data.storefront : "",
     };
+    libraryCacheMemo = { raw, value };
+    return value;
   } catch {
     return null;
   }
@@ -62,9 +70,21 @@ export function readLibraryCache(): LibraryCache | null {
 
 export function writeLibraryCache(cache: LibraryCache): void {
   try {
-    localStorage.setItem(LIB_CACHE_KEY, JSON.stringify(cache));
+    const raw = JSON.stringify(cache);
+    localStorage.setItem(LIB_CACHE_KEY, raw);
+    libraryCacheMemo = { raw, value: cache };
   } catch {
     /* quota exceeded — in-memory list still works */
+  }
+}
+
+export function clearLibraryCache(): void {
+  libraryCacheMemo = null;
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(LIB_CACHE_KEY);
+  } catch {
+    /* ignore */
   }
 }
 

@@ -227,11 +227,10 @@ export default function DesktopBridge({ active }: { active: DesktopPage }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // The Rust shell seeds its menu from the persisted `ui_language`, so the
-  // initial render does not need a redundant rebuild; changes do.
-  const initialLocaleRef = useRef(locale);
+  // Always sync the native menu after hydration: a stale localStorage locale
+  // can briefly flip `locale` before the shared settings store corrects it,
+  // and the shell's menu must end up on the final language.
   useEffect(() => {
-    if (locale === initialLocaleRef.current) return;
     void setMenuLocale(locale);
   }, [locale]);
 

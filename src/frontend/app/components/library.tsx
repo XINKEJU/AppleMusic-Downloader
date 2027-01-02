@@ -27,12 +27,12 @@ import {
 import { notifyTasksChanged, pickSavePath, useFolderActions } from "../desktop";
 import {
   CATALOG_PAGE_SIZE,
-  LIB_CACHE_KEY,
   PAGE_SIZE,
   VIEW_KEY,
   canDownload,
   fmtTime,
   isSortKey,
+  clearLibraryCache,
   readLibraryCache,
   readView,
   writeLibraryCache,
@@ -179,11 +179,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
         setLiveSongs([]);
         setLiveStorefront("");
         setSelected(new Set());
-        try {
-          localStorage.removeItem(LIB_CACHE_KEY);
-        } catch {
-          /* ignore */
-        }
+        clearLibraryCache();
       }
     });
   }, [account, loadLibrary]);
@@ -324,11 +320,7 @@ export default function Library({ onNavigate }: { onNavigate?: (id: string) => v
       setLiveSongs([]);
       setLiveStorefront("");
       setSelected(new Set());
-      try {
-        localStorage.removeItem(LIB_CACHE_KEY);
-      } catch {
-        /* ignore */
-      }
+      clearLibraryCache();
       toast.success(t("account.logout_done"));
     } finally {
       setLoggingOut(false);

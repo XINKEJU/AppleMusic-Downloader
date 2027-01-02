@@ -494,12 +494,10 @@ async fn save_settings(State(state): State<AppState>, Json(payload): Json<Value>
             // Account/library caches are keyed by cookies_path; any settings
             // change may switch the active account, so drop both.
             state.caches.clear();
-            // Re-warm the catalog client in the background so the next
-            // search/lyrics call does not pay the developer-token scrape.
+            // Revalidate the account only when no fresh snapshot exists;
+            // the catalog client is built lazily on first search/lyrics call.
             let warm = state.clone();
             tokio::spawn(async move { library::warm_account(&warm).await; });
-            let warm = state.clone();
-            tokio::spawn(async move { library::warm_catalog_api(&warm).await; });
             Json(json!({"status": "ok"})).into_response()
         }
         Err(err) => (
